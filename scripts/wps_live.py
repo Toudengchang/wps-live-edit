@@ -30,6 +30,10 @@ if sys.stdout.encoding is None or sys.stdout.encoding.lower() not in ("utf-8", "
 
 PROGIDS = ("kwps.Application", "wps.Application", "Word.Application")
 
+# 开关备份还原一律走 State（坑 63：示例即规范，本脚本自己也不许手写）
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wps_bulk import State, assert_clean  # noqa: E402
+
 
 # ---------------------------------------------------------------- 基础
 
@@ -80,16 +84,16 @@ def para_items(doc):
         r = doc.Paragraphs(i).Range
         if r.Start not in seen:
             seen.add(r.Start)
-            items.append((r.Text, r.Start))
+            items.append((r.Text, r.Start))  # noqa:cells  Word 段落只能逐个取 Range
     for ti in range(1, doc.Tables.Count + 1):
         t = doc.Tables(ti)
-        for ci in range(1, t.Range.Cells.Count + 1):
-            cell = t.Range.Cells(ci)
+        for ci in range(1, t.Range.Cells.Count + 1):  # noqa:cells  Word 无整块单元格接口
+            cell = t.Range.Cells(ci)  # noqa:cells  Word 无整块单元格接口
             for pi in range(1, cell.Range.Paragraphs.Count + 1):
                 r = cell.Range.Paragraphs(pi).Range
                 if r.Start not in seen:
                     seen.add(r.Start)
-                    items.append((r.Text, r.Start))
+                    items.append((r.Text, r.Start))  # noqa:cells  Word 段落只能逐个取 Range
     return items
 
 
@@ -107,13 +111,13 @@ def replace_all(doc, old, new, cell_only=False):
         ranges = []
         for ti in range(1, doc.Tables.Count + 1):
             t = doc.Tables(ti)
-            for ci in range(1, t.Range.Cells.Count + 1):
-                ranges.append(t.Range.Cells(ci).Range)
+            for ci in range(1, t.Range.Cells.Count + 1):  # noqa:cells  Word 无整块单元格接口
+                ranges.append(t.Range.Cells(ci).Range)  # noqa:cells  Word 无整块单元格接口
     else:
         ranges = [doc.Range(st, st + len(tx)) for tx, st in para_items(doc)]
 
     for rng in ranges:
-        txt = rng.Text
+        txt = rng.Text  # noqa:cells  Word 段落只能逐个取 Range
         j = txt.find(old)
         while j >= 0:
             hits.append(rng.Start + j)
@@ -198,13 +202,10 @@ def cmd_replace(app, args):
     fg_before = foreground()
     print("前台窗口(改动前)：%s" % fg_before)
 
-    alerts_bak = app.DisplayAlerts
-    app.DisplayAlerts = False
     t0 = time.time()
-    try:
+    with State(app):                    # 备份全部存在的开关 → 关弹窗 → 异常路径也还原
         n = replace_all(doc, args.old, args.new, cell_only=args.cell_only)
-    finally:
-        app.DisplayAlerts = alerts_bak
+    assert_clean(app)                   # 体检不通过直接抛错，不带着脏状态继续
 
     print("命中并替换 %d 处（%.2fs）" % (n, time.time() - t0))
     print("前台窗口(改动后)：%s" % foreground())

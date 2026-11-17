@@ -1,4 +1,4 @@
-# 表格（et/ket）的坑 · 坑 5~44
+# 表格（et/ket）的坑 · 坑 5~67
 
 > wps-live-edit 坑库 · 表格分册（坑号按历史编号保留，与各处交叉引用一致）。与文字/演示共用的铁律、双模式和收尾规则见根目录 SKILL.md。
 
@@ -600,6 +600,403 @@ app.Calculate()                        # 最后统一算一次
 - 整列引用的 `COUNTIFS`（如 `AR:AR` × `BL:BL`）
 - `LET` / `RIGHT` / `XLOOKUP` 组合列
 - 多张表公式互相联动时，任一表变动都会触发全链重算
+
+**附：验收 / 自检脚本同样适用（2026-11-08 实测）**
+
+验收脚本常被写成"顺手扫一下全表求安心"，扫的范围往往比写入区更大，逐格 `Text` + `Formula` 双扫尤其致命：本次 t77 扫 20 万格跑了 3~5 分钟，用户直接反馈"不允许有这么长时间运行的脚本"。同样内容整块版 1.1 秒。
+
+- 验收一律**整块取值 + Python 内存遍历**，没有例外
+- 错误值判定与坑 37 配合：整块 `.Text` 一次拿显示文本，用 `startswith('#')` 判错（`.Value` 拿到的是整数错误码，判不出 `#`）
+- **只扫改动区**，不扫历史原始表（原始表本身就带 `#N/A` / `#CALC!`，扫了既判不了对错也不在改动范围）
+- **`####` 是列宽不足，不是错误**：`set(x) == {'#'}` 要单独归类，别混报
+
+## 坑 51（全局最高危）：筛选后 `Selection.Delete` 删的是「可见行」，不是「未命中行」
+
+**现象：** 4.5 万行的清单，要删掉某列值为 `NN` 的 43859 行，只留 `YY / YN / NY` 的 1862 行。
+
+```python
+# 错！筛的是"要保留的行"
+crit = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, ["YY", "YN", "NY"])
+rngAll.AutoFilter(44, crit, 7)
+s.Rows("2:%d" % last).Select()
+app.Selection.Delete(-4162)
+```
+
+结果：**保留的 1822 行被删光，留下 43859 行全是 NN**，正好删反，且撤不回来。
+
+**根因：** `Selection.Delete` 只作用于**可见（未被筛选隐藏）的行**；`AutoFilter(field, crit)` 让 `crit` 命中的行**变成可见**。所以：
+
+> **筛什么，就删什么。** 筛"要留的"再 Delete = 把要留的删光。
+
+**正解：** 筛"要删的行"，让它可见，再删可见行。
+
+```python
+# 对：筛"要删的行" NN，让它可见，再删可见行
+s.Range(s.Cells(1, 1), s.Cells(last, lastCol)).AutoFilter(44, "NN")
+
+# 先数可见行，确认数量对不对（xlCellTypeVisible = 12，Subtotal 103 = COUNTA）
+vis = app.WorksheetFunction.Subtotal(
+    103, s.Range(s.Cells(2, 44), s.Cells(last, 44)).SpecialCells(12))
+assert vis == expect_delete_n, "可见行数 %d 与预期 %d 不符，先停手" % (vis, expect_delete_n)
+
+s.Rows("2:%d" % last).Select()
+app.Selection.Delete(-4162)          # 43859 行实测 135 秒
+```
+
+**配套铁律：删之前一定先 `Subtotal` 数可见行。** 数出来对不上就**不要执行 `Delete`**。几万行整块删除耗时上百秒，且没有可靠的撤销。
+
+**附：`app.Undo()` 不能用来救大批量 Delete。** 删错后连撤 3 次，工作表被撤成只剩表头（末行 = 1），比删错更糟——WPS 对几万行整块删除的 Undo 栈不可靠。
+
+唯一可靠的兜底（前提：**删错后还没 `Save()`**）：
+
+```python
+full = wb.FullName
+wb.Close(SaveChanges=False)          # 约 4.4s，丢弃内存改动
+wb = app.Workbooks.Open(full)        # 约 64.7s，80MB 文件回到磁盘版
+```
+
+代价约 65 秒，远比重算便宜。但前提是磁盘文件是干净的——一旦中途 `Save()` 过，这条路就断了。
+
+> 与坑 20 是同一机制的两个面孔：坑 20 是"筛选态下 `ClearContents` 只清可见行"，本坑是"筛选态下 `Delete` 只删可见行"。凡是**筛选 + 批量改动**，先问自己"现在可见的是我要动的，还是我要留的"。
+
+## 坑 52：WPS 里 `Range.Address` 是**属性**，不是方法
+
+```python
+rng.Address(0, 0)      # TypeError: 'str' object is not callable
+rng.Address            # 对，直接取
+```
+
+写惯了 Excel VBA 的 `Address(RowAbsolute, ColumnAbsolute)` 会踩这个坑：WPS 返回的 `.Address` 已经是纯字符串，不接受任何参数。
+
+## 坑 53：Python 里没有 VBA 的 `Array()`，多条件 AutoFilter 要用 `VARIANT`
+
+```python
+# 错：NameError: name 'Array' is not defined
+crit = Array("YY", "YN", "NY")
+
+# 对
+import pythoncom
+from win32com.client import VARIANT
+crit = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, ["YY", "YN", "NY"])
+rng.AutoFilter(44, crit, 7)     # 7 = xlFilterValues
+```
+
+单条件直接传字符串即可：`rng.AutoFilter(44, "NN")`。多条件漏了 `7`（xlFilterValues）会退化成按单个值筛。
+
+## 坑 54：`Select` / `Delete` 前必须先激活「工作簿 + 工作表」
+
+多簿同时打开时，对**非活动簿**操作 `Selection` 会报：
+
+```
+com_error(-2147352567, '发生意外。', ...)
+```
+
+正解：
+
+```python
+wb.Activate()
+sh.Activate()
+sh.Rows("2:%d" % last).Select()
+app.Selection.Delete(-4162)
+```
+
+> **这是"勿扰模式"的唯一例外。** 走 `Selection` 的整行删除没法完全避开 `Activate`：本步骤会把目标窗口顶到前台，做完把 `CutCopyMode = 0` 恢复。执行前要**主动告知用户"这一步会短暂抢焦点"**，不要默默破坏勿扰承诺。
+
+## 坑 55：`Sheets.Item(n)` 是按**当前簿**取的，跨簿会直接报错
+
+同一 WPS 实例下开着两个工作簿：清单分析簿 13 张 sheet、通报簿 3 张 sheet。想读"第 9 张表"却对通报簿执行 `wb.Sheets.Item(9)`：
+
+```
+com_error(-2147352567, '发生意外。', (0, None, None, None, 0, -2147352565), None)
+```
+
+报错信息**看不出是"没有第 9 张表"**，只会得到一句"发生意外"，很容易往别处排查。
+
+防御写法：**按名字定位工作簿，并把 sheet 名录打出来再按序号取。**
+
+```python
+wb = None
+for i in range(1, app.Workbooks.Count + 1):
+    w = app.Workbooks.Item(i)
+    if "清单分析" in w.Name:          # 按名字定位，不按序号
+        wb = w; break
+assert wb is not None, "目标工作簿没打开"
+
+print(wb.Name, wb.Sheets.Count)      # 先打印，确认表数对不对
+for i in range(1, wb.Sheets.Count + 1):
+    print(i, wb.Sheets.Item(i).Name)  # 把 sheet 名录打出来
+s9 = wb.Sheets.Item(9)
+```
+
+> 与坑 18（簿序号漂移）、坑 43（簿名/sheet 顺序不可靠）同族：**序号只在"刚打印出来核对过"的那一瞬间可信。**
+
+## 坑 56：`UsedRange` 会崩，定点 `Range` 反而正常
+
+```python
+ur = s9.UsedRange
+ur.Address          # com_error -2147352567
+ur.Value            # 同样崩
+
+mat = s9.Range("A1:AA93").Value     # 正常，0.4 秒读完 93×27
+```
+
+另一张表单格读到第 64 行（`UsedRange` 只到 63）时也崩：`s1.Cells(64, c).Value` → `com_error -2147352567`。
+
+**建议：**
+
+- 已知形状时**一律用定点 `Range("A1:AA93").Value` 整块读**，不要用 `UsedRange` 探形状
+- 形状未知时先读 `UsedRange.Address`，崩了就改成"读 `A1:AA200` 一大片再过滤空行"
+- 逐格读兜底必须 per-cell `try/except`，否则一格崩全脚本
+- 整块读比逐格读快几十倍（93×27：整块 0.04 秒 vs 逐格数秒）
+
+> 补充坑 16（`UsedRange.Rows.Count` 删行后黏旧值）：`UsedRange` 不只是"不准"，还可能**直接崩**。
+
+## 坑 57：误关外部链接源文件 → 整列 `#REF!`，公式本身没坏
+
+**现象：** 某列 110 个格变成 `#REF!`（COM 读回来是 `-2146826273`），但公式原文没变：
+
+```
+=COUNTIFS('E:\...\[全区P码索引.xlsx]钦州P码仅广西'!$H:$H, C2, ...)
+```
+
+**根因：** 前一步"整理桌面"时把 `全区P码索引.xlsx` 关掉了。**跨簿引用一旦源簿不在，WPS 重算就返回 `#REF!`，公式文本不会被改写。**
+
+**修复（不用改任何公式）：**
+
+```python
+IDXPATH = r"E:\...\全区P码索引.xlsx"
+wbi = app.Workbooks.Open(IDXPATH, UpdateLinks=3)   # 3 = xlUpdateLinksAlways
+app.Calculation = -4105
+app.CalculateFull()
+# 该列立即恢复，整表错误归零
+```
+
+**铁律：** 挂载式编辑时**只动自己的目标簿**。用户其他打开的工作簿，一个都不关、一个都不保存。关别人的簿 = 给自己埋 `#REF!`。
+
+> 与坑 23（去外链时直接删 `[文件名]` 前缀会变 `#REF!`）的区别：坑 23 是**改公式**改坏的，本坑是**关源文件**关坏的，修复方式完全不同（后者只需重新打开源簿）。
+
+## 坑 58：整块 `PasteSpecial(-4163)` 转值前，先分清「对比口径」和「本级口径」
+
+**现象：** 一张表左右两套口径拼在一起——右侧 P~X / S~AA 是**区公司下发的固定数**（本来就是值），左侧 A~N 是**本级活公式**（要跟着新数据重算）。一次性把 `A1:AA93` 整块转成值，左侧活公式也一起没了：表看着没错，但失去可追溯性，下次换期没法自动重算。
+
+**正确做法：** 先 dump 公式分布矩阵定位边界，再分段处理。
+
+```python
+def rowmask(sh, r, c1, c2):
+    return "".join("1" if str(sh.Cells(r, c).Formula).startswith("=") else "0"
+                   for c in range(c1, c2 + 1))
+
+for r in range(1, 94):
+    print(r, rowmask(s9, r, 1, 14))     # 一眼看出哪几行是公式、哪几行是值
+```
+
+实测分布（左侧 A~N）：地市层级 r3~r18 / r36~r51 / r68~r83 公式格 0 / 224（已固定，转值无影响）；钦州层级 r19~r28 / r52~r61 / r84~r93 公式格 83 / 77 / 105（**必须保留公式**）。于是只对三段地市层级做 `Copy + PasteSpecial(-4163)`，钦州层级原样不动。
+
+**附加发现：口径已经限定的公式，固定不固定结果一样。** 若公式条件里本身就带"限定某地市"的条件，无论主表里有没有其他地市的行，结果都不变，重算前后签名完全一致。这说明"固定成值"只是失去可追溯性，不会改变数字——这种情况正确选择永远是**保留公式**。
+
+## 坑 59：`SaveAs` 不会污染源模板，但必须前后比对 size + mtime 才算证明
+
+```python
+st0 = os.stat(TPL)                                  # 另存前
+wb.SaveAs(NEW_PATH, 51)                             # 51 = xlOpenXMLWorkbook
+st1 = os.stat(TPL)                                  # 另存后
+assert st1.st_size == st0.st_size and st1.st_mtime == st0.st_mtime
+```
+
+要点：
+
+1. **`SaveAs` 只是把当前工作簿另指到新文件，源模板磁盘文件一个字节都不会变**（前提：从未对源文件 `Save()`）。80MB 文件 SaveAs 仅 6.3 秒。
+2. **另存前必须先 `os.path.exists(NEW_PATH)` 判空**，存在就停手——`DisplayAlerts=False` 时 WPS 会静默覆盖，不会给你提示。
+3. 一定要传 `FileFormat=51`，否则可能被存成 WPS 的 `.et`。
+4. 另存后当前窗口指向新文件，**原模板窗口消失**，用户要知道"模板还得重新打开"，必须在汇报里说清楚。
+5. 想要"副本落盘、当前簿仍指原文件"，用 `wb.SaveCopyAs(path)`；但它对超大文件的兼容性不如 `SaveAs`，非必要不换。
+
+> 这条是对「五条铁律 4：只动目标文档」的边界说明：**禁的是对别人的文档 `SaveAs` / `Close`**；对目标文档另存为新文件是允许的，但要满足上面 5 条。
+
+## 坑 60：`app.Calculate()` 只算脏区，全量重算要 `CalculateFull()`
+
+换过数据、贴过值之后：
+
+```python
+app.Calculate()        # 可能报"完成 0.0s"，实际什么都没算
+app.CalculateFull()    # 5.8s，才是真的全量重算
+```
+
+判断依据：`Calculate()` 返回 0.0s 基本等于没算。**只要本轮动过主表行数或大面积区域，收尾一律用 `CalculateFull()`**，再扫错误值。
+
+> 补充坑 10（写完公式不自动算）与坑 17（大批量切手动计算）：那条讲"要不要算"，这条讲"算得够不够全"。
+
+## 坑 61：错误值要按「比例」对照基线，不能要求归零
+
+主表 `#N/A` 是固有现象：全区版 45721 行里有 45699 个 `#N/A`（98%）；删到只剩 1862 行后是 1848 个（99%）。**比例正常就不是错误**，盲目清空会破坏公式。
+
+不开 WPS 也能做纯净基线（不占 COM、不改任何状态）：
+
+```python
+import zipfile
+z = zipfile.ZipFile(xlsx_path)
+txt = z.read("xl/worksheets/sheet1.xml").decode("utf-8", "replace")
+n_na = txt.count(">#N/A<")
+n_ref = txt.count(">#REF!<")
+```
+
+用途：另存前后**对磁盘文件做对照**，比重新打开 WPS 读一遍更快、更硬。
+
+> 这条修正了本技能早期收尾清单里"无 `#` 错误值"的绝对化写法：正确判据是**错误值数量/比例与基线一致**，只有比例突变（如 `#REF!` 从 0 变 110）才是真故障（见坑 57）。
+
+
+## 坑 62：`UsedRange` 可能是**整列**，直接 `.Value` 会取回上千万格
+
+### 现象
+
+`UsedRange.Address` 返回 `$A:$AF`——看着像 32 列，实际是 **1048576 行 × 32 列 = 3355 万格**。
+
+验收脚本里最顺手的那种写法 `scan(sh, sh.UsedRange.Address)` 会一次性取回 3355 万个 `None`：整个脚本 23 秒，其中 22 秒全花在这**一次** `.Value` 调用上，内存瞬间飙到 GB 级。改成有界地址后 **0.8 秒**，快 28 倍。
+
+### 根因
+
+该表 P:AE 是 `UNIQUE` / `FILTER` 的动态数组溢出区。WPS 对含动态数组、或曾整列套过格式的 sheet，会把 `UsedRange` 判到**整列**，`UsedRange.Rows.Count` 直接返回 `1048576`。
+
+**`UsedRange` 不等于"有数据的范围"**——与坑 16（黏旧值）、坑 56（直接崩）同族，是同一个不可信边界的不同失效形态。
+
+### 正解：取值前先量行数，超阈值截断
+
+```python
+def bounded(sh, max_rows=3000):
+    """返回有界扫描地址。UsedRange 可能是整列，必须截断。"""
+    ur = sh.UsedRange
+    r1, c1 = ur.Row, ur.Column
+    n, nc = ur.Rows.Count, ur.Columns.Count
+    n2 = min(n, max_rows)
+    rng = sh.Range(sh.Cells(r1, c1), sh.Cells(r1 + n2 - 1, c1 + nc - 1))
+    return rng.Address, n, n2          # 原始行数一并返回，便于汇报"仅扫前 N 行"
+```
+
+判断口诀：**地址里出现 `$A:$X` 这种"整列"形态（列字母前没有行号），一律先 `bounded`。**
+
+### 配套规则
+
+- **扫描地址一律显式写死**（如 `"A1:CI47"`）。`UsedRange.Address` 既可能偏大（整列），也可能偏小（漏掉末尾格式区）
+- `bounded` 自己也在读 `UsedRange`，**必须 try/except 兜底**：崩了就退回"读一大片再过滤空行"（见坑 56）
+- 截断后要在汇报里说明"仅扫前 N 行"，别让人误以为全表都验过
+
+## 坑 63：示例代码即规范，示例写错等于规则作废
+
+> 2026-11-10 事故，同类第 4 次（2026-10-12 / 10-19 / 10-21 / 11-10）
+
+**现象**：SKILL.md「标准流程 — 表格」的示例写的是裸备份还原（先取原值、再赋 `False`、结尾再还原），没有 `try/finally`，也没用 `scripts/wps_bulk.py` 的 `State`。执行脚本整段照抄，中途那行赋值抛 `com_error -2147352567`，**还原那行永远执行不到**：`DisplayAlerts` 挂在 `False` 约 2 小时，主人关闭表格时不再提示保存；同一脚本还没判 `wb.Saved` 就 `wb.Save()`，当时 6 个工作簿里 4 个 `Saved=False`，有静默丢失风险。发现方式是主人质疑「未保存的表格关闭没有检查，又出现没恢复状态的脚本？」。
+
+**根因**：不是规则缺失，是**示例代码与规则互相矛盾**。铁律、强制规则 A/B/C 写在别处，示例在另一处，两者分家；**执行者会跟着代码走，不会跟着规则条走**——尤其当示例更短、更像「能直接跑」的时候。
+
+**正确做法**：
+
+1. 技能里所有「备份 → 改 → 还原」的示例一律写成 `with W.State(app):`，**不许出现手写备份变量**。示例必须自带异常兜底，因为示例会被整段照抄
+2. 手写 app 开关一律视为违规，由 `scripts/lint_com.py` 的 **R6** 直接判失败（不是警告）；出现 `wb.Save()` / `SaveAs` 却全文无 `check(` / `assert_clean(` 的，**R7** 判失败
+3. 动工作簿前先 `W.guard_saved(wb)` 读 `Saved`，为 `False` 说明用户有未保存改动，**先问，不许直接 `Save()`**
+4. 收尾必须 `W.assert_clean(app)` + `W.unsaved_books(app)` 清点，两项不过**不许向用户报完成**
+
+**推广到改技能本身**：每次改技能先自查一遍「示例区里有没有比规则更省事的写法」。**只要示例能抄出一个更短但不合规的版本，规则就等于不存在。**
+
+---
+
+## 坑 64：数据条「实心 / 渐变」在 WPS 里与 Excel 文档相反
+
+> 2026-11-11，1031 期要客活跃通报制作中。
+
+**现象**：要求把活跃率列的渐变数据条改成实心进度条。按 Excel 文档 `XlDataBarFillType`（`0=xlDataBarFillGradient`、`1=xlDataBarFillSolid`）把 `FormatCondition.BarFillType` 从 0 改成 1，**回读确认等于 1**，WPS 界面反而从实心变成了渐变。另外数据条在单元格中间画了一条竖轴，不像进度条。
+
+**根因**：WPS 表格（实测 12.1.0.29158）的 `BarFillType` 取值与 Excel 文档**相反**：**0 = 实心**、**1 = 渐变**。且 `AxisPosition` 默认 3（`xlDataBarAxisAutomatic`）会画中轴，要设 **2（`xlDataBarAxisNone`）** 才是从左侧起的进度条。**回读值只能证明赋值成功，不能证明渲染效果**——存的是 0/1 这个数，怎么画由 WPS 自己决定。
+
+**正确写法**：用 `W.databar_solid(sh, addr)`，一行搞定（内部把 `BarFillType` 设 0、`AxisPosition` 设 2）：
+
+```python
+n = W.databar_solid(sh, "D1:H24")     # 返回命中的数据条个数
+W.export_png(sh, "D1:H24", png)       # 导 PNG 肉眼核验
+```
+
+**验证**：必须导 PNG 用眼睛看是不是纯色实心（`export_png` 内部 `CopyPicture + Chart.Export`，临时图表对象在 `finally` 里 `Delete()`；忘了删用户表上会多一个空图表）。
+
+---
+
+## 坑 65：`attach()` 成功、`Windows.Count` 正常，但工作簿属性全失
+
+> 2026-11-13，202610 期主管表填「四季度小而美场景破零」。et.exe 单实例、16 个工作簿、无 EXCEL.EXE 进程。
+
+**现象**：
+
+```
+app.Name='Microsoft Excel'  Version='12.0'
+app.Windows.Count = 16                    ← 看起来完全正常
+wb.Name / wb.FullName / wb.Path / wb.Saved / wb.Sheets
+   → AttributeError('Item.Name') 等全部失败
+```
+
+同一脚本几十分钟前还能正常读，中间没重启 WPS、没改代码。
+
+**根因**：win32com 的类型库缓存（`gen_py`）损坏或缺失后，`GetActiveObject` 退回 **dynamic dispatch**；WPS 的 Workbook 对象没有可供 getattr 解析的类型信息，于是每个具体属性都抛 `AttributeError`。**集合级属性（`Count`）走另一条路径，所以还能用**——这个假象最容易让人以为对象是好的，然后误判成「WPS 卡死 / 弹了模态框 / 挂错进程」。另：`app.Name` 返回 `'Microsoft Excel'`、`Version` 返回 `'12.0'` 是 WPS 的兼容伪装，**不能据此判断挂错了进程**（判真实身份看 `app.Path`，见坑 1）。
+
+**正确写法**：`W.attach()` 已内置自愈——探针读的是 `Workbooks.Item(1).Name`（不是读 Count），失败就打印提示、改用 `gencache.EnsureDispatch` 重建缓存重挂一次，再失败才抛错。手写脚本照抄这段：
+
+```python
+import win32com.client as win32
+try:
+    win32.GetActiveObject("ket.Application").Workbooks.Item(1).Name
+except Exception:
+    import win32com.client.gencache as gencache
+    app = gencache.EnsureDispatch("ket.Application")   # 重建类型库缓存
+```
+
+**验证**：重建后 `app.Workbooks.Count` 和 `app.Workbooks.Item(1).Name` 都通了再往下走；工作簿数变了说明可能挂到另一个实例，先核对清单（`attach()` 会打印这条告警）。
+
+---
+
+## 坑 66：单行多列 `Range.Value = tuple` 会抛 `DISP_E_EXCEPTION`
+
+> 2026-11-13，同一张主管表。
+
+**现象**：
+
+```python
+sh.Range('E16:F16').Value = ((29, 0.3152),)   # com_error -2147352567 发生意外
+sh.Range('E16:F16').Value = [[29, 0.3152]]    # 同样失败
+sh.Range('T2:U52').Value = ...                # 51 行 × 2 列，一次成功
+sh.Range('E16').Value = 29                    # 单格成功
+```
+
+**根因**：WPS 对 `Range.Value` 赋 tuple 的**形状推断不稳**——**单行多列最容易翻车，多行多列反而正常**。与是否合并、是否保护无关（实测 `ProtectContents=False`、`MergeCells=False`）。
+
+**正确写法**：不要自己写 `Range.Value`，一律 `W.write()`。它带降级链 **整块 → 按行 → 按格**，降级时打印告警并返回 `'bulk'/'row'/'cell'`；降级有格数上限（默认 200 格），超上限直接抛错，**不许悄悄退化成逐格**（那会撞坑 5 / 坑 44 的超时）。
+
+```python
+mode = W.write(sh, "E16:F16", ((29, 0.3152),))
+if mode != "bulk":
+    print("走了降级：", mode, W.read(sh, "E16:F16"))   # 降级必须回读核对
+```
+
+**验证**：返回值非 `'bulk'` 就立刻 `W.read()` 回读那一片；日志出现「降级写入 N 格」必须在汇报里说明。
+
+---
+
+## 坑 67：展示前不查隐藏行列，选中给用户看等于什么都没看到
+
+> 2026-11-13，`区县破零情况` sheet 的 AD..AM 十列全部 `Hidden=True`、`ColumnWidth=0`。
+
+**现象**：`W.read` 正常读回这些列的值，据此报出汇总数据，再 `app.Union(sh.Range('AD11:AM11'), sh.Range('A71:AA74')).Select()` 选中给用户看——**用户屏幕上什么也看不到**，反馈「你选中的隐藏的列，我看不到」。
+
+**根因**：COM 读值**不分显示状态**，隐藏列的值照样读得到；`Select` 也不管可见性。于是「数据是对的 + 选中的是隐藏列」= 用户完全无法验证你的结论。
+
+**正确写法**：展示前先 `W.hidden_axes(sh, addr)` 查；要用户看见就临时取消隐藏，**但绝不能保存**（否则把用户的显示设置永久改掉）：
+
+```python
+cols, rows = W.hidden_axes(sh, "AD11:AM11")      # (['AD',...,'AM'], [])
+W.show(app, wb, sh, "AD11:AM11", unhide=True)    # 取消隐藏 + 列宽 8.43 + 打印告警
+# show() 返回 (sheet名, 选区地址, 告警文本)；告警非空必须写进给用户的回复
+# ⚠️ 取消隐藏之后不许 wb.Save()，除非用户明确要求
+```
+
+**验证**：`show()` 返回的第三项为空，才算「用户一定能看见」；非空就把它原话告诉用户。
+
+---
 
 ## 建表经验
 

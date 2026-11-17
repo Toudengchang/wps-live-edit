@@ -1,9 +1,31 @@
 ---
-name: wps-live-edit
-description: 通过 win32com 挂载用户已经打开的 WPS 文字、表格或演示实例读写内容，支持 WPS 文字（.docx/.doc）、WPS 表格（.xlsx/.xls）与 WPS 演示（.pptx/.ppt）。用于文档已被 WPS 打开/独占锁定、不能关闭也不能另开副本、只改局部内容且必须保住其余格式的场景。提供两种操作模式：显性模式（抢焦点，Activate 并把目标工作簿/sheet/单元格/形状选中，让用户看得见操作过程，用于调试和演示）与勿扰模式（后台静默，不 Activate、不碰 Selection、不抢焦点）。执行前必须先确认用哪种模式，用户没有明确指定时应先询问。核心是挂载式编辑：不新起进程、绝不 Quit、只动目标文档、写入回读再 Save。演示（PPT）里绝对不要碰 TextRange.ParagraphFormat 的行距/段距（会摧毁渲染且零报错），段落分隔只能用 \r，改完必须 Export 导 PNG 核验。
+name: wps-live-edit2
+description: 通过 win32com 挂载用户已经打开的 WPS 文字、表格或演示实例读写内容，支持 WPS 文字（.docx/.doc）、WPS 表格（.xlsx/.xls）与 WPS 演示（.pptx/.ppt）。用于文档已被 WPS 打开/独占锁定、不能关闭也不能另开副本、只改局部内容且必须保住其余格式的场景。提供两种操作模式：显性模式（抢焦点，Activate 并把目标工作簿/sheet/单元格/形状选中，让用户看得见操作过程，用于调试和演示）与勿扰模式（后台静默，不 Activate、不碰 Selection、不抢焦点）。执行前必须先确认用哪种模式，用户没有明确指定时应先询问。核心是挂载式编辑：不新起进程、绝不 Quit、只动目标文档、写入回读再 Save。演示（PPT）里绝对不要碰 TextRange.ParagraphFormat 的行距/段距（会摧毁渲染且零报错），段落分隔只能用 \r，改完必须 Export 导 PNG 核验。**硬约束（最高频返工点）：表格读写必须整块 Range，禁止逐格 Cells 循环；取值前先 bounded() 截断 UsedRange；app 级开关一律 with State(app) 包住全部业务，禁止手写备份还原；写脚本后运行前必须跑 scripts/lint_com.py 自检（R6/R7 硬失败）。写代码前先读 SKILL.md 顶部红线。** 内含按组件分册的 67 条实战坑库（references/pits-word.md、pits-sheet.md、pits-ppt.md）、API 速查、工程实践分册，以及表格批量读写模块 scripts/wps_bulk.py（读写全走它，别自己写循环；内置 State / 写入降级 / 数据条实心 / 隐藏列检查）。给用户展示前必须先查隐藏行列，选中隐藏列用户什么也看不到（坑 67）。
 ---
 
 # WPS 在用手改文档（挂载式后台编辑）
+
+> ## 开工卡（三行，任何脚本开工前先照抄）
+>
+> 1. `import wps_bulk as W`；`app = W.attach()`
+> 2. 全部业务写在 `with W.State(app):` 里，**禁止手写 app 开关的备份还原**
+> 3. 结尾 `W.assert_clean(app)`，并清点 `wb.Saved`，两项不过不许报完成
+>
+> 出现 `app.DisplayAlerts =`、`bak = app.DisplayAlerts`、`setattr(app, ...)` = 违规，lint 的 R6 直接判失败。
+
+> ## ⛔ 红线（动手写代码前先读这 9 条，命中即返工，不许"先跑跑看"）
+>
+> 1. **表格读写一律整块，禁止逐格** —— 禁止 `for r in ...: sh.Cells(r,c).Value = ...`，禁止循环里读 `.Text` / `.Formula`，禁止逐行 `.Rows(i).Delete()`。一律 `import wps_bulk as W`（技能自带 `scripts/wps_bulk.py`），用 `W.read` / `W.write` / `W.write_formula`。**逐格 20 万格要 3~5 分钟，整块不到 1 秒**（坑 5 / 11 / 26 / 44）。
+> 2. **取值前先 `W.bounded(sh)`** —— `UsedRange` 可能是整列（`$A:$AF` = 3355 万格），直接 `.Value` 单次调用就能卡 20 秒以上（坑 62）。
+> 3. **写完脚本、运行前先跑 `python scripts/lint_com.py 你的脚本.py`** —— 命中 R1~R7 一律先改再跑。**R6（裸写 app 开关）和 R7（保存无体检）是硬失败**；确需逐格（<20 格）在该行末尾写 `# noqa:cells` 并说明格数。
+> 4. **挂载不新建** —— `GetActiveObject`，绝不 `Dispatch`。
+> 5. **绝不 `Quit()`** —— WPS 单实例多文档，`Quit()` 会关掉用户全部已打开文档。
+> 6. **模式先确认** —— 显性 / 勿扰，用户没有明确指定就先问。
+> 7. **app 开关一律 `with W.State(app):`，禁止手写** —— 出现 `app.DisplayAlerts = False`、`bak = app.DisplayAlerts`、`setattr(app, ...)` 就是违规（坑 63）。手写版中途抛异常，还原那行永远执行不到：2026-11-10 就这么把 `DisplayAlerts` 留在 `False` 两小时，用户关表格不再提示保存。
+> 8. **PPT 绝不碰 `TextRange.ParagraphFormat`** —— 零报错摧毁整页渲染（坑 45）。
+> 9. **给用户展示前先查隐藏行列** —— 隐藏列的值照样读得到，`Select` 也不管可见性，选中隐藏列用户**什么也看不到**；用 `W.show(..., unhide=True)`，取消隐藏后不许 `Save()`（坑 67）。
+>
+> 第 1、2、3 条是历史上返工最多的三处。**references/ 是排错时才按需读的细节库，但上面三条现在就必须遵守**——不要因为"没读 references"就写出逐格脚本。
 
 > ⚠️ **本技能有两种操作模式：显性操作 / 勿扰操作。执行前必须先确认用哪种；用户没有明确指定时，先询问，不要自行默认。** 详见下方「操作模式」。
 
@@ -64,13 +86,14 @@ wb.Save()
 
 **注意**：显性模式下 `Selection` 会被脚本改变，用户当前光标/选区会被移动——这是"要被看见"的预期代价，但要提前跟用户说清楚；无论哪种模式，都**不要 `Quit()`**、不要关用户其他文档。
 
-## 五条铁律
+## 六条铁律
 
-1. **挂载，不新建**：用 `win32com.client.GetActiveObject(...)` 挂到用户**已经在运行的** WPS 上。不要用 `Dispatch(...)`，那会另起一个进程、另开一份文件，还可能与用户正在编辑的副本冲突。
-2. **绝不 `Quit()`**：WPS 是单实例多文档，`Quit()` 会**关掉用户全部已打开文档**。只对目标文档调 `Save()`。
-3. **按模式决定是否抢焦点**：**勿扰模式绝不碰** `Activate()` / `Visible` / `Selection`（前两个会把窗口顶到前台，`Selection` 会抢走用户的光标和选区）；**显性模式才用**这三个，并严格按"激活工作簿 → 激活 sheet → 选中目标区域"的顺序显式展示（见「操作模式」）。两种模式下读写本身都优先走对象直取：文字 `Document.Range(a, b).Text`，表格 `Cells(r, c).Value` 或 `Range.Value`，演示 `Shape.TextFrame.TextRange.Text`（改完要重取 TextRange）。
-4. **只动目标文档**：不要 `SaveAs`、不要 `Close()` 别人的文档、不要改 `ActiveDocument`。
-5. **善后（强制）**：任何 `app` 级开关（`DisplayAlerts` / `ScreenUpdating` / `Interactive` / `Calculation` / `CutCopyMode`）都必须**先备份原值再修改**，并在 `finally` 里恢复；任务结束前做一次状态体检。详见下方「强制规则 A/B/C」。
+1. **读写整块，不逐格**：表格一次 `Range(...).Value` 取回 tuple of tuples，在 Python 里处理完再一次性整块写回；禁止在 `for` 循环里碰 `Cells`、禁止逐行 `Rows(i).Delete()`、禁止逐格读 `.Text` / `.Formula`。写表格脚本一律 `import wps_bulk as W`（技能自带 `scripts/wps_bulk.py`），运行前跑 `scripts/lint_com.py`。**这是本技能最高频的返工点**（坑 5 / 11 / 26 / 44 / 62）。`W.write()` 自带降级链（整块 → 按行 → 按格），返回值不是 `'bulk'` 说明降级了，必须回读核对（坑 66）。
+2. **挂载，不新建**：用 `win32com.client.GetActiveObject(...)` 挂到用户**已经在运行的** WPS 上。不要用 `Dispatch(...)`，那会另起一个进程、另开一份文件，还可能与用户正在编辑的副本冲突。挂上了但工作簿属性全读不出（`AttributeError('Item.Name')`）是 win32com 类型库缓存坏了，**不是 WPS 卡死**——`W.attach()` 已内置重建缓存重挂，手写时探针要读 `Workbooks.Item(1).Name` 而不是 `Count`（坑 65）。
+3. **绝不 `Quit()`**：WPS 是单实例多文档，`Quit()` 会**关掉用户全部已打开文档**。只对目标文档调 `Save()`。
+4. **按模式决定是否抢焦点**：**勿扰模式绝不碰** `Activate()` / `Visible` / `Selection`（前两个会把窗口顶到前台，`Selection` 会抢走用户的光标和选区）；**显性模式才用**这三个，并严格按"激活工作簿 → 激活 sheet → 选中目标区域"的顺序显式展示（见「操作模式」）。两种模式下读写本身都优先走对象直取：文字 `Document.Range(a, b).Text`，表格 `Range.Value`（整块，见铁律 1），演示 `Shape.TextFrame.TextRange.Text`（改完要重取 TextRange）。**唯一例外**：整行/整块删除走 `Selection.Delete` 时，必须先 `wb.Activate()` + `sh.Activate()` 再 `Select()`（否则报"发生意外"，见 [references/pits-sheet.md](references/pits-sheet.md) 坑 54）——这一步会短暂抢焦点，执行前先告知用户。
+5. **只动目标文档**：不要对**别人的**文档 `SaveAs` / `Close()`，不要改 `ActiveDocument`。对目标文档另存为新文件是允许的，但必须先判空目标路径、传 `FileFormat=51`、前后比对源文件 `size+mtime`，并告知用户"模板窗口会消失、模板要重新打开"（坑 59）。
+6. **善后（强制，禁止手写）**：任何脚本必须用 `with W.State(app):` 包住全部业务，**禁止手写 `bak = app.DisplayAlerts` 一类备份还原**——2026-11-10 事故就是这么来的（第 4 次同类）。脚本结尾必须 `W.assert_clean(app)` 通过，否则**不许向用户报完成**。另：动工作簿前先 `W.guard_saved(wb)` 读 `Saved`，为 `False` 说明用户有未保存改动，先问，不许直接 `Save()`。详见「强制规则 A/B/C」。
 
 ## 挂载与 ProgID（速记）
 
@@ -98,152 +121,186 @@ wb.Save()
 
 > **演示（PPT）只有 `DisplayAlerts` 一个开关**，且在 `app` 上（`app.DisplayAlerts = 0` 关、`1` 开）。`p.DisplayAlerts`、`p.ScreenUpdating`、`app.Calculation`、`app.CutCopyMode` 在 PPT 上都不存在，照抄表格的还原代码会一路抛异常（见 [references/pits-ppt.md](references/pits-ppt.md) 坑 46）。
 
-**推荐写法（`finally` 兜底）：**
+**推荐写法（唯一允许的写法）：**
 
 ```python
-alerts_bak = app.DisplayAlerts      # 先备份
-screen_bak = app.ScreenUpdating
-calc_bak   = app.Calculation
-try:
-    app.DisplayAlerts = False
-    app.ScreenUpdating = True
-    # ... 全部操作 ...
-finally:
-    try: app.DisplayAlerts = alerts_bak
-    except Exception: pass
-    try: app.ScreenUpdating = screen_bak
-    except Exception: pass
-    try: app.Calculation = calc_bak
-    except Exception: pass
-    try: app.CutCopyMode = False
-    except Exception: pass
-    try: app.Interactive = True
-    except Exception: pass
+import sys
+sys.path.insert(0, r"<技能目录>\scripts")
+import wps_bulk as W
+
+app = W.attach()
+with W.State(app):          # 进入：备份全部存在的开关 + 关弹窗；退出：无条件还原
+    ...                     # 全部业务写在这里
+W.assert_clean(app)         # 体检不通过直接抛错，不许带着脏状态报完成
 ```
+
+**为什么禁止手写**：手写的 `bak = app.X` / `app.X = False` / `finally` 一旦中途抛异常（`com_error -2147352567` 这类），还原那行就永远执行不到。`State` 用 `__exit__` 兜底，异常路径同样还原；PPT 上不存在的属性自动跳过（坑 46）。
 
 **收尾体检（不通过就修）：**
 
 ```python
-assert app.DisplayAlerts is True
-assert app.ScreenUpdating is True
-assert app.Interactive is True
-assert app.Calculation == -4105
-assert app.CutCopyMode == 0
+d = W.check(app)      # {'DisplayAlerts': True, 'ScreenUpdating': True, ..., 'ok': True}
+assert d["ok"], d     # 或者直接用 W.assert_clean(app)
 ```
 
-### 强制规则 B：备份必须写在修改之前
+### 强制规则 B：备份必须发生在修改之前（`State` 已经替你保证）
+
+原理只有一句：**先拿到原值，再改；否则拿到的就是改后的值，永远还原不回去。**
 
 ```python
-# 错：先改后备份，备份到的是改后的值，恢复也恢复不回去
+# 错：先改后备份，备份到的是改后的值
 app.DisplayAlerts = False
-alerts_bak = app.DisplayAlerts
+bak = app.DisplayAlerts        # ← 拿到的是 False，不是原值
 
-# 对：先备份，再改
-alerts_bak = app.DisplayAlerts
-app.DisplayAlerts = False
+# 对：交给 State，它在 __enter__ 里先备份全部开关再改
+with W.State(app):
+    ...
 ```
 
-判断口诀：**看到「`xxx = False` 在前、`bak = xxx` 在后」，就一定拿不到原值。** 多脚本连续操作时，每个脚本都独立备份+恢复，不能指望上一个脚本恢复好了。
+判断口诀：**看到「`xxx = False` 在前、`bak = xxx` 在后」，就一定拿不到原值。** 但现在不必自己判断——lint 的 R6 会把这类手写直接判失败，改用 `State` 即可。
+
+多脚本连续操作时，每个脚本都独立 `with W.State(app):`，不能指望上一个脚本恢复好了。
 
 ### 强制规则 C：多脚本任务，每个脚本都要独立善后
 
-- 每个脚本自带 `try/finally` 恢复
+- 每个脚本自带 `with W.State(app):`，异常路径也还原
 - 任务最后单独跑一次「状态还原脚本」，把 5 个开关全部拨回默认
 - 还原脚本**只读写开关，不改任何单元格、不保存任何文件**
 
-可直接用 `scripts/wps_com_utils.py` 的 `restore_app_state(app)` 和 `check_app_state(app)`。
+```python
+# 还原 + 体检（只碰开关）
+import wps_bulk as W
+app = W.attach()
+with W.State(app):
+    pass
+print(W.check(app))        # ok=True 才算干净
+print(W.unsaved_books(app))  # 顺手清点：谁还没保存
+```
+
+也可用 `scripts/wps_com_utils.py` 的 `restore_app_state(app)` / `check_app_state(app)`，二者等价。
 
 ## 标准流程 — 文字
 
+> 开关一律交给 `W.State(app)`，禁止手写备份还原（坑 63）。文字组件没有"整块读写"问题，但同样不许手写开关备份还原。
+
 ```python
+import sys
 import pythoncom
 import win32com.client as win32
+sys.path.insert(0, r"<技能目录>\scripts")
+import wps_bulk as W
 
 pythoncom.CoInitialize()
 app = win32.GetActiveObject("kwps.Application")   # 挂载用户已开实例
-alerts_bak = app.DisplayAlerts
 
-# 1. 列出已打开文档，确认目标在前、谁在前台
-for i in range(app.Documents.Count):
-    d = app.Documents.Item(i + 1)
-    print(d.Name, "| 已保存:", d.Saved)
-active = app.ActiveDocument.Name   # 用户当前正在操作的文档
+with W.State(app):          # 备份开关 → 关弹窗 → 异常也还原
+    # 1. 列出已打开文档，确认目标在前、谁在前台
+    for i in range(app.Documents.Count):
+        d = app.Documents.Item(i + 1)
+        print(d.Name, "| 已保存:", d.Saved)
+    active = app.ActiveDocument.Name   # 用户当前正在操作的文档
 
-# 2. 按名字找到目标文档
-doc = None
-for i in range(app.Documents.Count):
-    if app.Documents.Item(i + 1).Name == 目标文件名:
-        doc = app.Documents.Item(i + 1)
-        break
+    # 2. 按名字找到目标文档
+    doc = None
+    for i in range(app.Documents.Count):
+        if app.Documents.Item(i + 1).Name == 目标文件名:
+            doc = app.Documents.Item(i + 1)
+            break
 
-# 3. 后台改内容（只用 Range，不 Activate）
-app.DisplayAlerts = False
-for pos in 命中位置列表从后往前:
-    doc.Range(pos, pos + len(旧文本)).Text = 新文本
+    # 3. 后台改内容（只用 Range，不 Activate）
+    for pos in 命中位置列表从后往前:
+        doc.Range(pos, pos + len(旧文本)).Text = 新文本
 
-# 4. 只保存目标文档，然后恢复设置
-doc.Save()
-app.DisplayAlerts = alerts_bak
+    # 4. 保存前先判 Saved：为 False 说明用户有未保存改动，先问，不许直接存
+    W.guard_saved(doc)      # 用户明确要求"就存我这个半成品"时才传 allow_unsaved=True
+    doc.Save()
+
+W.assert_clean(app)         # 体检不通过直接抛错
+# 绝不调用 app.Quit()
 ```
 
 改内容的具体写法（WPS 的 `Find.Execute` 会假成功，必须用字符定位法）见 [references/pits-word.md](references/pits-word.md) 坑 1，或直接用 `scripts/wps_live.py`。
 
 ## 标准流程 — 表格
 
+> **这一节是"抄了就对"的模板。读写全部走 `wps_bulk`，不要自己拼 `Cells` 循环。**
+
 ```python
+import sys
 import pythoncom
-import win32com.client as win32
+sys.path.insert(0, r"<技能目录>\scripts")
+import wps_bulk as W          # 技能自带 scripts/wps_bulk.py：读写/扫错/开关/切表全在里面
 
 pythoncom.CoInitialize()
-app = win32.GetActiveObject("ket.Application")   # 挂载用户已开 WPS 表格实例
-alerts_bak = app.DisplayAlerts
+app = W.attach()              # 挂载已开 WPS 表格，绝不 Dispatch / Quit
 
-# 1. 列出已打开工作簿
-for i in range(app.Workbooks.Count):
-    wb = app.Workbooks.Item(i + 1)
-    print(f"Item {i+1}: {wb.Name} | Sheets: {wb.Sheets.Count} | 已保存: {wb.Saved}")
+with W.State(app):            # 自动备份 → 改 → finally 还原 5 个开关
+    # 1. 列出已打开工作簿（COM 读出的名字可能乱码，判空用 W.nm 归一化）
+    for i in range(1, app.Workbooks.Count + 1):
+        wb = app.Workbooks.Item(i)
+        print("Item %d: %s | Sheets: %d | 已保存: %s"
+              % (i, W.nm(wb.Name), wb.Sheets.Count, wb.Saved))
 
-# 2. 按序号取工作簿和 sheet（COM 读出的 sheet 名可能是乱码，优先用序号）
-wb = app.Workbooks.Item(目标序号)
-sh = wb.Sheets.Item(sheet序号)   # 不要用 Sheets("汇总")，可能取不到
+    # 2. 定位簿与表（关键字包含匹配，比 Sheets("汇总") 可靠）
+    wb = W.book(app, "台账")
+    sh = W.sheet(wb, "明细")
 
-# 3. 批量读取区域
-data = sh.Range(sh.Cells(1, 1), sh.Cells(61, 10)).Value   # 返回 tuple of tuples
+    # 3. 整块读：一次 COM 往返。先 bounded()，别直接拿 UsedRange（坑 62）
+    addr, n0, n1 = W.bounded(sh)
+    data = W.read(sh, addr)
+    #   之后所有筛选、计算、拼串都在 Python 里做，不要再碰 COM
 
-# 4. 批量写入（必须用 tuple，不能用 list；逐格写会超时）
-rows = ((r1c1, r1c2, ...), (r2c1, r2c2, ...), ...)
-sh.Range(sh.Cells(3, 1), sh.Cells(3 + len(rows) - 1, 列数)).Value = rows
+    # 4. 整块写：rows 必须是 tuple of tuples（list 会报错，逐格会超时）
+    rows = tuple(...)
+    mode = W.write(sh, "A2:J%d" % (len(rows) + 1), rows)
+    if mode != "bulk":            # 单行多列最容易被 WPS 拒，降级后必须回读（坑 66）
+        print("走了降级:", mode, W.read(sh, "A2:J%d" % (len(rows) + 1)))
 
-# 5. 写公式（行号用 f-string 动态拼）
-sh.Cells(r, 5).Formula = f"=COUNTIFS(清单!J:J,D{r})"
-sh.Cells(r, 7).Formula = f"=XLOOKUP(B{r},索引!$A:$A,索引!$C:$C)"
+    # 5. 整块写公式：超过 20 格一律整块，禁止 for 逐格
+    fs = tuple(((f"=COUNTIFS(清单!J:J,D{r})",),) for r in range(2, len(rows) + 2))
+    W.write_formula(sh, "E2:E%d" % (len(rows) + 1), fs)
 
-# 6. 删除整行（不留空行）
-sh.Rows(行号).Delete(Shift=-4161)   # xlUp，下方行上移
+    # 6. 删除整行：连续区间一次删 sh.Range("3:5").Delete(-4161)（xlUp）
+    #    不连续就先收集行号，从大到小合并成多区域再删，禁止逐行 Delete
 
-# 7. 强制重算公式 + 保存
-app.Calculate()
-wb.Save()
-app.DisplayAlerts = alerts_bak
+    # 6b. 筛选后批量删行：筛「要删的行」→ Subtotal 数可见行核对 → 激活簿+表 → Selection.Delete
+    #     筛什么就删什么；筛反了会把要留的删光，且 Undo 救不回来（坑 51 / 54）
+
+    # 7. 强制重算 + 保存（保存前先判 Saved，别把用户的半成品一起存掉）
+    app.CalculateFull()   # 动过行数/大面积区域必须全量重算，Calculate() 常等于没算（坑 60）
+    W.guard_saved(wb)     # Saved=False 直接抛错，先问用户；"照常写但不代存"传 on_unsaved="warn"
+    wb.Save()
+
+name, sel, warn = W.show(app, wb, sh, "A1:J20", unhide=True)
+# ↑ 切表 + 选中；隐藏列会自动取消隐藏并告警（坑 67）。取消隐藏后不许 Save
+if warn:
+    print("必须写进给用户的回复：", warn)
+W.assert_clean(app)               # 体检不通过直接抛错，不许报完成
 # 绝不调用 app.Quit()
 ```
 
-表格的坑最多（坑 5~44），动手前按需读 [references/pits-sheet.md](references/pits-sheet.md)；大批量操作先看坑 44。
+**跑之前先自检**：`python scripts/lint_com.py 你的脚本.py`，命中 R1~R7 一律先改。
+
+表格的坑最多（坑 5~67）。条件格式（数据条实心/渐变、导 PNG 核验，坑 64）和展示可见性（隐藏行列，坑 67）也在这册。**性能类（坑 5 / 11 / 26 / 44 / 62）已经升格到顶部红线和铁律 1，不用读 references 也必须遵守**；其余坑在 [references/pits-sheet.md](references/pits-sheet.md) 按需读，**涉及筛选+删除必看坑 51 / 54**。
 
 ## 标准流程 — 演示（PPT）
 
 PPT 没有"按文件名精确匹配"的入口（`Presentations` 只按序号取），所以：**先用 `app.ActivePresentation`，找不到目标就遍历 `Presentations` 按 `Name` 比对。**
 
+> PPT 的 app 上只有 `DisplayAlerts` 一个开关，`ScreenUpdating` / `Calculation` / `CutCopyMode` 都不存在（坑 46）。`W.State(app)` 会自动跳过不存在的属性，所以**照样用它，不要手写**。
+
 ```python
 import os
+import sys
 import pythoncom
 import win32com.client as win32
+sys.path.insert(0, r"<技能目录>\scripts")
+import wps_bulk as W
 
 pythoncom.CoInitialize()
 app = win32.GetActiveObject("kwpp.Application")   # 抢先版；正式版 wpp.Application
-old_al = app.DisplayAlerts                          # 注意：PPT 的开关在 app 上，不在 p 上
-app.DisplayAlerts = 0                               # ppAlertsNone
-try:
+
+with W.State(app):          # PPT 只备份到 DisplayAlerts，其余自动跳过
     # 1. 定位演示文稿（PPT 没有按名字取的口子，只能遍历比对 Name）
     p = app.ActivePresentation
     if p is None or p.Name != 目标文件名:
@@ -270,11 +327,8 @@ try:
     png = os.path.join(临时目录, "_preview.png")
     s.Export(png, "PNG", 1600, 900)              # 导出有渲染延迟，见坑 49
     open(os.path.join(临时目录, "_log.txt"), "w", encoding="utf-8").write("ok")
-finally:
-    try:
-        app.DisplayAlerts = old_al
-    except Exception:
-        pass
+
+W.assert_clean(app)         # 体检不通过直接抛错
 # 绝不调用 app.Quit()
 ```
 
@@ -282,10 +336,23 @@ finally:
 >
 > PPT 的坑全在 [references/pits-ppt.md](references/pits-ppt.md)（坑 45~50），其中**坑 45（绝不碰 `TextRange.ParagraphFormat`，会零报错摧毁整页文本渲染）是全局最高危规则**；与文字/表格的差异速查表见 [references/api-matrix.md](references/api-matrix.md)。
 
+## 工程实践（写脚本、分段、收尾展示）
+
+- **PowerShell 环境一律"写 .py 文件 + 重定向 + read_file"**：PowerShell 不支持 heredoc，内联 `python -c` 里的中文会乱码。可靠模式是 `python _tmp_xxx.py > _tmp_xxx_console.txt 2>&1`，脚本自己把结果写进 UTF-8 文件，再用 `read_file` 读。
+- **大任务拆"体检 / 执行 / 校验"三段脚本**：每段独立 `try/finally` 还原 5 个开关。出错时能定位是哪一段，不会因为执行段崩了连校验都没跑。
+- **收尾要给用户"切表 + 选中区域"**：勿扰只管过程中别抢焦点，最后一步仍应 `wb.Activate()` + `sh.Activate()` + `Select()` 把改动亮出来，否则用户不知道东西在哪（要用户同意才做）。**展示前先查隐藏行列**——选中一列 `Hidden=True` 的区域，用户屏幕上什么都没有（坑 67）。
+
+- **表格脚本一律 import 技能自带 `scripts/wps_bulk.py`**：把「挂载 → 找簿找表 → 整块读写 → 扫错 → 还原开关 → 切表」固化掉，**函数体本身就是坑 44 / 62 的正确写法**，用它就不存在逐格问题。`import sys; sys.path.insert(0, r"<技能目录>\scripts"); import wps_bulk as W`。函数契约见 [references/ops-workflow.md](references/ops-workflow.md)。
+- **运行前必须过 lint**：`python scripts/lint_com.py 你的脚本.py`，命中 R1~R7 先改再跑。这是唯一能自动发现「又写了逐格」的关卡，别靠自觉。
+
+详见 [references/ops-workflow.md](references/ops-workflow.md)。
+
 ## 坑库索引（细节按需读对应分册）
 
+> **读法**：本技能刻意做成「入口薄 + 分册厚」。**性能红线已经全部前置到顶部红线和六条铁律，不读分册也必须遵守**；分册只在「出错了要查为什么」时才读。别把「按需读」理解成「可以跳过红线」。
+
 - **文字 → [references/pits-word.md](references/pits-word.md)**（坑 1~4）：Find.Execute 假成功与字符定位法 · 整段赋值污染格式 · os.replace 跨盘失败 · 旧版 .doc 字节校验
-- **表格 → [references/pits-sheet.md](references/pits-sheet.md)**（坑 5~44 + 建表经验）：逐格读写都慢、批量 Range（5/26/44）· ClearContents 连公式清/留空行（6/7）· Range.Sort 不生效改 Sort 对象（8）· sheet 名乱码用序号（9）· 写公式后 Calculate（10）· 数据在 WPS 内部流转 + 手法 1 四硬限制「筛含表头、抄不含表头、同会话 Copy、回读落点」（11）· 贴前校对表头（12）· 公式行数跟数据走（13）· 动态数组固化覆盖溢出区（14）· 特多区域 SpecialCells 删行静默失败（15）· UsedRange 黏旧值（16）· 大批量切手动计算（17）· 簿序号漂移（18）· 跳过 ~$ 锁文件（19）· 筛选态只清可见行（20）· Worksheet.Copy 吞参数（21）· Interior.Color 是 BGR 且要回读（22）· 去外链删前缀变 #REF!（23）· 写入回读再 Save（24）· 读也走挂载 COM（25）· 双值文本 #VALUE!（27）· NumberFormat 整区单串（28）· 跨源数字归一化（29）· 名字含 \xa0 要容错（30）· 跨表公式用真实 sheet 名（31）· 省 token 批量取数（32）· 绝对引用不随粘贴偏移（33）· WrapText 撑行高（34）· PowerShell $ 插值（35）· RPC_E_CALL_REJECTED 重试（36）· 扫 .Text 找错误值（37）· 找簿判空（38）· 业务口径先找现成台账（39）· 跨脚本粘贴贴空（40）· 行数看 Area 跨度（41）· 复现按真实文件形状（42）· 簿名/sheet 顺序不可靠（43）
+- **表格 → [references/pits-sheet.md](references/pits-sheet.md)**（坑 5~67 + 建表经验）：逐格读写都慢、批量 Range（5/26/44）· ClearContents 连公式清/留空行（6/7）· Range.Sort 不生效改 Sort 对象（8）· sheet 名乱码用序号（9）· 写公式后 Calculate（10）· 数据在 WPS 内部流转 + 手法 1 四硬限制「筛含表头、抄不含表头、同会话 Copy、回读落点」（11）· 贴前校对表头（12）· 公式行数跟数据走（13）· 动态数组固化覆盖溢出区（14）· 特多区域 SpecialCells 删行静默失败（15）· UsedRange 黏旧值（16）· 大批量切手动计算（17）· 簿序号漂移（18）· 跳过 ~$ 锁文件（19）· 筛选态只清可见行（20）· Worksheet.Copy 吞参数（21）· Interior.Color 是 BGR 且要回读（22）· 去外链删前缀变 #REF!（23）· 写入回读再 Save（24）· 读也走挂载 COM（25）· 双值文本 #VALUE!（27）· NumberFormat 整区单串（28）· 跨源数字归一化（29）· 名字含 \xa0 要容错（30）· 跨表公式用真实 sheet 名（31）· 省 token 批量取数（32）· 绝对引用不随粘贴偏移（33）· WrapText 撑行高（34）· PowerShell $ 插值（35）· RPC_E_CALL_REJECTED 重试（36）· 扫 .Text 找错误值（37）· 找簿判空（38）· 业务口径先找现成台账（39）· 跨脚本粘贴贴空（40）· 行数看 Area 跨度（41）· 复现按真实文件形状（42）· 簿名/sheet 顺序不可靠（43）· 筛什么删什么 + Subtotal 核对 + Undo 不可靠（51）· Address 是属性不是方法（52）· 多条件 AutoFilter 用 VARIANT（53）· Select/Delete 前先激活簿表（54）· Sheets.Item 按当前簿取（55）· UsedRange 会崩（56）· 关掉外链源簿整列 #REF!（57）· 整块转值先分口径（58）· SaveAs 前后比对 size+mtime（59）· CalculateFull 才全量（60）· 错误值按比例对照基线（61）· UsedRange 可能是整列，取值前先 bounded（62）· **示例代码即规范，示例写错等于规则作废（63）** · 数据条实心/渐变与 Excel 文档相反，必须导 PNG 核验（64）· 属性全失是类型库缓存坏了，不是 WPS 卡死（65）· 单行多列 tuple 赋值抛 DISP_E_EXCEPTION，写入要降级（66）· 展示前不查隐藏行列等于用户什么都没看到（67）
 - **演示 → [references/pits-ppt.md](references/pits-ppt.md)**（坑 45~50）：绝不碰 ParagraphFormat（45）· 不支持属性清单（46）· GroupItems 绝对坐标（47）· BoundHeight 边界（48）· Export 渲染延迟（49）· VerticalAnchor 改 Height（50）· 纯净重建法
 
 ## 自检（仅勿扰模式）：怎么证明"没打扰用户"
@@ -305,18 +372,26 @@ win32gui.GetWindowText(win32gui.GetForegroundWindow())
 
 `Selection.Start` 只作参考：字数没变时光标的位移一般是用户自己在动，不要轻易归因到自己的脚本。
 
+**例外**：本次若用到 `Selection.Delete`（整行/整块删除，见 [references/pits-sheet.md](references/pits-sheet.md) 坑 54），前台窗口标题变化是**预期内**的——这步必须先激活簿表，要在汇报里主动说明"这一步抢了焦点"，不要假装全程勿扰。
+
 ## 任务收尾清单（每次挂载式编辑都要过）
 
-- [ ] 目标区域回读校验通过（无 `#` 错误值，见 [references/pits-sheet.md](references/pits-sheet.md) 坑 24 / 37）
-- [ ] 大批量读写已改为**整块批量**（不逐格 `Cells`，见坑 44）
-- [ ] 修改期间 `Calculation` 已设手动，完成后统一 `Calculate()` 再还原
+- [ ] 目标区域回读校验通过；错误值数量/比例与基线一致（**不要求归零**，见 [references/pits-sheet.md](references/pits-sheet.md) 坑 24 / 37 / 61）
+- [ ] **读写与验收脚本**均已改为整块批量（不逐格 `Cells`，见坑 44 / 62），且 `scripts/lint_com.py` 检查通过
+- [ ] 修改期间 `Calculation` 已设手动，完成后统一 `CalculateFull()` 再还原（坑 60）
 - [ ] 关键数据勾稽一致（分项合计 = 总计行）
 - [ ] **（PPT）全程未碰 `TextRange.ParagraphFormat`，段落分隔只用 `\r`**（见 [references/pits-ppt.md](references/pits-ppt.md) 坑 45）
 - [ ] **（PPT）已 `Slide.Export` 导 PNG 并肉眼核验排版**（见坑 48 / 49）
 - [ ] 已 `wb.Save()` / `p.Save()` 且 `Saved == True`
 - [ ] 未调用 `app.Quit()`
-- [ ] 未关闭、未保存其他工作簿
-- [ ] `restore_app_state(app)` 已执行
+- [ ] 未关闭、未保存其他工作簿（关别人的簿会让跨簿公式变 `#REF!`，见坑 57）
+- [ ] 筛选后批量删行前已 `Subtotal` 核对可见行数（坑 51）
+- [ ] 另存为新文件时：目标路径已判空、`FileFormat=51`、源文件 `size+mtime` 未变（坑 59）
+- [ ] **开关体检**：`W.assert_clean(app)` 通过（DisplayAlerts=True / ScreenUpdating=True / Interactive=True / Calculation=-4105 / CutCopyMode=0）
+- [ ] **工作簿清点**：`W.unsaved_books(app)` 已看，与开工时比对，确认无文件被关、无他人未保存改动被误存
+- [ ] **展示可见性**：`W.hidden_axes(sh, addr)` 已查 / `W.show(..., unhide=True)` 返回的告警已写进给用户的回复；取消隐藏后未 `Save()`（坑 67）
+- [ ] **（改过数据条）已 `W.export_png` 导 PNG 肉眼确认是实心**，没只信回读值（坑 64）
+- [ ] `restore_app_state(app)` 已执行（等价于 `with W.State(app)` 正常退出）
 - [ ] `check_app_state(app)` 返回空列表
 - [ ] 向用户说明：改了哪个文件、哪些区域、备份在哪、有什么待确认项
 
@@ -334,7 +409,43 @@ python wps_live.py replace "<文档名>" "<旧>" "<新>" [--save]   # 后台替�
 
 脚本默认**不保存**，确认没问题再加 `--save`。运行前确保系统 Python 已装 `pywin32`。
 
-表格操作目前没有命令行封装，按「标准流程 — 表格」中的代码模式直接在 Python 脚本中调用 COM。
+**表格操作不写裸 COM，走技能自带模块 `scripts/wps_bulk.py`**（不是命令行，是 import 用的函数库）：
+
+```python
+import sys; sys.path.insert(0, r"<技能目录>\scripts")
+import wps_bulk as W
+
+app = W.attach()                       # 挂载 ket.Application，绝不 Dispatch/Quit
+with W.State(app):                     # 5 个开关备份-改-还原
+    wb = W.book(app, "台账")            # 按关键字找簿
+    sh = W.sheet(wb, "明细")            # 按关键字找表
+    addr, n0, n1 = W.bounded(sh)       # UsedRange 有界化（坑 62）
+    data = W.read(sh, addr)            # 整块读，一次 COM 往返
+    W.write(sh, "A2:J201", rows)        # 整块写
+    W.write_formula(sh, "E2:E201", fs)  # 整块写公式
+    W.copy_values(sh, "B2:M31", "S2:AD31")          # 值粘贴保格式
+    W.unmerge_write_merge(sh, "T2:AD3", rows, ["T2:AD2", "T3:AD3"])  # 拆-写-并
+    print(W.scan(sh, addr))            # 扫 # 开头（#### 列宽 vs 真错误值）
+    print(W.diff(a, b))                # 两块数据纯 Python 比对
+    W.databar_solid(sh, "D1:H24")      # 数据条改实心（WPS 里 0=实心）+ 去中轴（坑 64）
+    W.export_png(sh, "D1:H24", png)    # 导 PNG 肉眼核验实心/渐变
+    print(W.hidden_axes(sh, "AD11:AM11"))   # 查隐藏列/行，展示前必查（坑 67）
+W.show(app, wb, sh, "A1:J20", unhide=True)   # 切表 + 选中；隐藏列自动取消隐藏并告警
+W.assert_clean(app)                    # 收尾体检，不通过直接抛错
+W.guard_saved(wb)                      # 保存前判 Saved，False 直接抛错
+W.unsaved_books(app)                   # 清点所有未保存的簿
+```
+
+`W.write` 返回 `'bulk' / 'row' / 'cell'`：不是 `'bulk'` 就说明走了降级，必须回读核对（坑 66）。`W.guard_saved(wb, on_unsaved="warn")` 只告警不中断，用于「照常写、但不替用户保存」。`W.show(...)` 返回 `(sheet名, 选区地址, 告警文本)`，告警非空必须写进给用户的回复（坑 67）。
+
+`scripts/lint_com.py` 是**逐格读写静态检查器**，运行前必跑：
+
+```
+python scripts/lint_com.py 你的脚本.py      # 命中返回 1，并给出改法
+python scripts/lint_com.py scripts/*.py     # 批量
+```
+
+判定：R1 循环内 `Cells` / R2 循环内逐行 `Rows(i).Delete` / R3-R4 疑似逐格拼装 / R5 循环内读 `.Text`/`.Formula` / **R6 裸写 app 开关（`bak = app.DisplayAlerts`、`app.DisplayAlerts =`、`setattr(app,`）且全文无 `State(`** / **R7 有 `wb.Save()` 但全文无 `check(`/`assert_clean(`**。R6 / R7 是硬失败，不允许豁免。确需逐格（<20 格）在该行末尾加 `# noqa:cells`。它只读源码不连 WPS，零副作用，可以放心在动手前跑。
 
 演示（PPT）同样没有命令行封装，按「标准流程 — 演示（PPT）」的骨架写脚本；动手前先看 [references/pits-ppt.md](references/pits-ppt.md) 坑 45~50 和差异速查表。
 

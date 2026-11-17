@@ -1,3 +1,9 @@
-wps-live-edit v13
-覆盖: WPS 文字 / 表格 / 演示（坑 1~50）
+wps-live-edit2 v18
+覆盖: WPS 文字 / 表格 / 演示（坑 1~67）
 整理: 2026-11-02 发布版（结构拆分 references/，去除业务专属内容）
+2026-11-04 增量: 新增坑 51~61（删可见行 / Address 属性 / 多条件筛选 / 激活簿表 / Sheets.Item / UsedRange 崩溃 / 外链 #REF! / 整块转值口径 / SaveAs 校验 / CalculateFull / 错误值比例基线），新增 references/ops-workflow.md（工程实践）；同步修订五条铁律 3/4、表格标准流程、收尾清单、自检例外
+2026-11-09 增量: 坑 62（UsedRange 可能是整列，取值前 bounded）、坑 44 附（验收脚本同样禁止逐格）、工程实践新增项目固定模块 wps_bulk.py；检查清单改为「读写与验收脚本」
+2026-11-09 增量2（v16，防返工改造）: ① description 前置硬约束（整块读写 / bounded / 跑 lint）；② SKILL.md 顶部新增「⛔ 红线」8 条，五条铁律升为六条（新增第 1 条「读写整块不逐格」，原 1~5 顺延为 2~6）；③ 表格标准流程整段重写为 wps_bulk 模板，删除原有逐格示范（原第 5 步 `sh.Cells(r,5).Formula` 会教坏 AI）；④ 新增 scripts/wps_bulk.py（技能自带通用版，剥离业务路径）与 scripts/lint_com.py（AST 静态检查器，R1~R5）；⑤ 工程实践与配套脚本补 lint 关卡；⑥ 坑库索引加「性能红线已前置，不读分册也必须遵守」读法说明。
+2026-11-10 增量（v17，示例即规范改造）: ① SKILL.md 顶部新增「开工卡」三行（attach → with State → assert_clean）；② 文字 / 表格 / 演示三节标准流程示例全部改为 with W.State(app):，手写备份还原示例彻底删除；③ 铁律第 6 条改为「善后禁止手写」，新增动簿前 guard_saved 读 Saved 的要求；④ 红线第 3 / 7 条同步改为 State + R6/R7；⑤ scripts/wps_bulk.py 的 State 改为备份全部 5 个开关（PROPS + SET_ON_ENTER，PPT 缺失属性自动跳过），新增 assert_clean / unsaved_books / guard_saved；⑥ scripts/lint_com.py 新增 R6（裸写 app 开关且全文无 State(）与 R7（有 Save 却无 check(/assert_clean(），均硬失败，模块自身白名单放行；⑦ 新增坑 63「示例代码即规范」；⑧ 收尾清单补「开关体检」「工作簿清点」两项。
+2026-11-15 增量（v18，回读值≠效果）: ① 新增坑 64 数据条 BarFillType 在 WPS 里与 Excel 文档相反（0=实心、1=渐变，AxisPosition=2 去中轴，必须导 PNG 核验）；② 新增坑 65 属性全失是 win32com 类型库缓存损坏，attach() 加探针自愈（gencache.EnsureDispatch 重建缓存重挂），并强调 app.Name='Microsoft Excel' 是伪装；③ 新增坑 66 单行多列 Range.Value=tuple 会抛 DISP_E_EXCEPTION，write() 加降级链（整块→按行→按格，带格数上限，返回 bulk/row/cell）；④ 新增坑 67 展示前必须查隐藏行列，新增 hidden_axes()、show(unhide=True) 告警；⑤ wps_bulk.py 新增 databar_solid / export_png / hidden_axes，guard_saved 加 on_unsaved='warn'；⑥ 红线由 8 条增至 9 条（新增「展示前先查隐藏行列」），铁律 1/2 补降级链与缓存自愈，收尾清单补「展示可见性」「数据条导图核验」两项；⑦ pits-sheet.md 标题坑号 5~44 修正为 5~67。
+Coze: skill_id=7703736246723477531
