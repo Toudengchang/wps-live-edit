@@ -1,4 +1,4 @@
-wps-live-edit v25
+wps-live-edit v26
 覆盖: WPS 文字 / 表格 / 演示（坑 1~84）
 整理: 2026-11-02 发布版（结构拆分 references/，去除业务专属内容）
 2026-11-04 增量: 新增坑 51~61（删可见行 / Address 属性 / 多条件筛选 / 激活簿表 / Sheets.Item / UsedRange 崩溃 / 外链 #REF! / 整块转值口径 / SaveAs 校验 / CalculateFull / 错误值比例基线），新增 references/ops-workflow.md（工程实践）；同步修订五条铁律 3/4、表格标准流程、收尾清单、自检例外
@@ -24,5 +24,7 @@ wps-live-edit v25
 注意：三份需求单各自编号（73~75）互相冲突，本版按时间顺序统一重定为 73 Selection / 74 格式尾插裁剪 / 75 多实例 / 76 值吃前缀 / 77 18 位转数字 / 78 Copy 不 Activate。
 
 2026-12-02 增量（v25，源值格式零干预）: 依据《需求_20261202_业务文本列零干预》——① 新增红线第 11 条「源值格式零干预」：源单元格已有正确值时只做整块搬运（`copy_paste_values`），不判断是不是数字、不设 `NumberFormat`、不转文本、不重写、不「修复成文本格式」；判断是否真丢精度只能用 `.Value` 回读看字符串长度，不能看 `.Text` 或屏幕显示（列宽不足也会显示 `e+17`，坑 79）。红线由 10 条增至 11 条。② 新增坑 84：源值格式零干预——「看到 e+17 就设 @ 重写」属误判（反例：一次换期先设整列 `@` 分 10 批写，后来改回 General，45897 行当场全变 `3.02e+17`，只能从源文件整列读回重写才恢复）；pits-sheet 标题改「坑 5~68、73~84」。③ 坑 77 收窄适用范围为「无法整块搬运、必须逐值写入」，并加「⛔ 禁止的反向操作」；坑 76 补「该缺陷只在 write / write_text 路径，copy_paste_values 是这类列的正确做法」。④ SKILL.md 表格标准流程 6c 注释、配套脚本 `write_text` 示例、坑库索引、收尾清单（新增「源值带 `'` 或长度 >15 位的列未被设格式 / 未转文本 / 未重写」1 项）全部改为「整块原样搬」，`write_text` 每处都带「仅在必须逐值写入时」限定；ops-workflow 函数表、wps_bulk 的 `write_text` docstring 同步。⑤ `lint_com.py` 新增**提示级 W2**（纯语法层：`NumberFormat` 与 `write` / `write_text` / 逐值 `Value =` 同现即提醒，不影响退出码，模块自身跳过）。⑥ 术语纪律落地：清除业务专有字段名与业务材料名，统一改为「编码」「明细表」等通用技术称谓，技能只保留技术判据。`write_text` 函数体、`copy_paste_values` 的 Activate 顺序（坑 78）、坑 77 技术事实均未改。
+
+2026-12-04 增量（v26，季度全量实测补丁）: 新增可复用「测试案例库」（A~H 共 8 组，覆盖 wps_bulk 全部对外函数、wps_com_utils 与 lint R1~R8/W2），本机 WPS 12.0 + Python 3.12.7 全量实测后修 7 处——① `diff()` 浮点容差只认 `float` 左值，int vs float 微小差异被误报，改为两侧都是数值即按 tol 比；② `scan()` 原先读 `.Value` 只能识别字面 `#`，真实错误值（`=NA()` 等）是整数错误码，改为按 `ERROR_CODES` 映射成 `#N/A` 等（实测 WPS **多格 `Range.Text` 返回 `None`**，不能整块读 Text）；③ `wps_com_utils.scan_errors()` 同样由 `.Text` 改 `.Value` + 错误码映射，修复恒返回空；④ `copy_paste_values(paste_type=-4122)` 只贴格式时仍按「首格非空」校验而误抛，改为只有 -4163/-4104 校验首格；⑤ `backup_copy()` 在 WPS 12.0 上 `SaveCopyAs` 抛「发生意外」（纯 ASCII 路径也失败），加 `shutil.copy2` 磁盘兜底（`Saved=False` 时拒绝静默复制旧文件）；⑥ `space_after_table()` 先设字符单位导致绝对 `FirstLineIndent` 不生效（实测读回 21pt），改为先清零字符单位再写绝对磅值；⑦ `guard_saved()` 用 `is False` 漏判 PPT 的 `Saved=0`，改为 False/0 都算未保存。文档同步：ProgID 表改为**实测首选 `kwps` / `kwpp` / `ket`**（本机 `wps.Application` / `wpp.Application` / `et.Application` 均报「无效的类字符串」）；scan / copy / backup / guard 的描述同步更新。
 
 Coze: skill_id=7713937500087042058

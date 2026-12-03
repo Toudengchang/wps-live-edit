@@ -4,11 +4,13 @@
 
 ## ProgID 对照
 
-| 组件 | WPS 正式版 | WPS 抢先版 | MS Office |
+| 组件 | 首选（实测可挂载） | 备选 | MS Office |
 |---|---|---|---|
-| 文字 | `wps.Application` | `kwps.Application` | `Word.Application` |
-| 表格 | `et.Application` | `ket.Application` | `Excel.Application` |
-| 演示 | `wpp.Application` | `kwpp.Application` | `PowerPoint.Application` |
+| 文字 | **`kwps.Application`** | `wps.Application` | `Word.Application` |
+| 表格 | **`ket.Application`** | `Excel.Application` / `KET.Application` / `et.Application` | `Excel.Application` |
+| 演示 | **`kwpp.Application`** | `wpp.Application` | `PowerPoint.Application` |
+
+**2026-12 本机 WPS 12.0 实测**：`wps.Application` / `wpp.Application` / `et.Application` 均报「无效的类字符串」，只有 `kwps` / `kwpp` / `ket` 能通。不要按「正式版 / 抢先版」区分——以实际尝试链结果为准。
 
 **最关键的一条：在很多机器上，`Word.Application` 已经被 WPS 注册并指向同一个 WPS 实现。** 判断真实身份看这几个属性：
 

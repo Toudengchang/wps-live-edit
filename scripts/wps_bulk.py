@@ -45,7 +45,7 @@ WPS 表格批量读写固定模块 —— 技能自带，写表格脚本时一�
         W.write_text(sh, "K2:K101", vals)  # 仅在必须逐值写入时用；整块搬运优先 copy_paste_values（坑 84）
         W.copy_paste_values(sh, "A2:CO99", sh2, "A2")   # 整块搬运（保前缀保精度）
         addr, n0, n1 = W.bounded(sh)       # UsedRange 有界化
-        print(W.scan(sh, addr))            # 扫 # 开头（#### 列宽 vs 真错误值）
+        print(W.scan(sh, addr))            # 扫字面 # + 真实错误码（-2146826246 → #N/A）
     W.show(app, wb, sh, "A1:J20")          # 收尾切表 + 选中（显性展示，含隐藏列告警）
     print(W.check(app))                    # 收尾体检
 
@@ -277,7 +277,8 @@ def copy_paste_values(src_sh, src_addr, dst_sh, dst_addr, paste_type=-4163, veri
     （427 万格实测：行序整体错位、差异数纹丝不动）。
 
     paste_type：-4163 = xlPasteValues（默认）；-4122 = xlPasteFormats；-4104 = 全部。
-    返回 (行数, 列数)。verify=True 时校验目标首格非空、CutCopyMode 已归零。
+    返回 (行数, 列数)。verify=True 时校验 CutCopyMode 已归零；只有贴值/全部
+    （-4163 / -4104）才额外校验目标首格非空，只贴格式时目标本来就没有值。
     """
     app = src_sh.Application
     src_wb, dst_wb = src_sh.Parent, dst_sh.Parent
@@ -300,7 +301,8 @@ def copy_paste_values(src_sh, src_addr, dst_sh, dst_addr, paste_type=-4163, veri
     except Exception:
         pass
 
-    if verify:
+    # 只有“贴值/全部”才校验首格非空；-4122 只贴格式，目标单元格本来就没有值
+    if verify and paste_type in (-4163, -4104):
         try:
             first = dst_rng.Cells(1, 1).Value
         except Exception:
@@ -453,12 +455,31 @@ def bounded(sh, max_rows=3000):
     return rng.Address, n, n2
 
 
+# Excel / WPS 的错误值在 .Value 里是整数错误码，不是 "#N/A" 字符串（坑 37）
+ERROR_CODES = {
+    -2146826281: "#DIV/0!",
+    -2146826246: "#N/A",
+    -2146826259: "#NAME?",
+    -2146826288: "#NULL!",
+    -2146826252: "#NUM!",
+    -2146826265: "#REF!",
+    -2146826273: "#VALUE!",
+}
+
+
 def scan(sh, addr=None, max_report=12, max_rows=3000):
-    """整块扫 # 开头：区分列宽 #### 与真错误值。一次 COM 往返。
+    """整块扫异常值：字面 # 文本 + 真实错误码。一次 COM 往返。
     addr 为 None 时用 UsedRange，但自动截断到 max_rows 行。
     返回 (计数 dict, 前若干命中 [(行, 列, 值)], 截断说明)。
-    注意：判错用 .Text 更可靠（.Value 返回整数错误码，见坑 37）；
-    本函数读的是 .Value，够用于"有没有 # 开头的异常"，精确判错另取 .Text。"""
+
+    实现说明（2026-12 实测修正，坑 37）：
+      * 真实错误值（=NA()、=1/0 等）在 `.Value` 里是负数错误码（如 -2146826246），
+        必须按 ERROR_CODES 映射成 "#N/A"；这类值在 `.Text` 里才是 "#..."。
+      * WPS 的**多格 Range.Text 返回 None**（2026-12 实测，单格才返回字符串），
+        所以不能靠整块 `.Text` 扫错误；隐藏列也不影响 `.Value` 读取。
+      * 列宽不足产生的显示 `####` 不会出现在 `.Value` 里，本函数只能识别
+        **单元格内容真的是 `####` 文本**的情况；要看列宽溢出请 `show()` 后导 PNG 目视。
+    """
     from collections import Counter
     if addr is None:
         addr, n0, n2 = bounded(sh, max_rows)
@@ -469,11 +490,15 @@ def scan(sh, addr=None, max_report=12, max_rows=3000):
     hits = []
     for i, row in enumerate(read(sh, addr)):
         for j, x in enumerate(row):
+            key = None
             if isinstance(x, str) and x.startswith("#"):
                 key = "####(列宽)" if set(x) == {"#"} else x
+            elif isinstance(x, int) and not isinstance(x, bool) and x in ERROR_CODES:
+                key = ERROR_CODES[x]
+            if key:
                 c[key] += 1
                 if len(hits) < max_report:
-                    hits.append((i + 1, j + 1, x))
+                    hits.append((i + 1, j + 1, key))
     return dict(c), hits, addr_note
 
 
@@ -486,7 +511,8 @@ def diff(a, b, label_a="A", label_b="B", tol=1e-9):
         for j in range(max(len(ra), len(rb))):
             va = ra[j] if j < len(ra) else None
             vb = rb[j] if j < len(rb) else None
-            if isinstance(va, float) and isinstance(vb, (int, float)):
+            if isinstance(va, (int, float)) and not isinstance(va, bool) \
+                    and isinstance(vb, (int, float)) and not isinstance(vb, bool):
                 if abs(va - vb) <= tol:
                     continue
             elif va == vb:
@@ -726,7 +752,12 @@ def guard_saved(obj, allow_unsaved=False, on_unsaved="raise"):
     on_unsaved='warn' 时只打印告警并继续（本次需要"照常写入、但不替用户保存"），
     由调用方自己决定要不要 Save。
     """
-    if obj.Saved is False and not allow_unsaved:
+    # 表格 / 文字的 Saved 是 True/False，演示（PPT）返回 0/1 —— `is False` 会漏判 0
+    try:
+        saved = obj.Saved
+    except Exception:
+        saved = None
+    if saved in (False, 0) and not allow_unsaved:
         if on_unsaved == "warn":
             print("[wps_bulk] 目标文档有未保存修改（Saved=False）：照常写入，"
                   "但结束前不要替用户 Save")
@@ -769,16 +800,34 @@ def doc_stat(doc):
 def backup_copy(doc, tag=None):
     """整篇重写前的保险：把当前文档另存一份副本，返回副本路径（坑 69）。
 
-    用 `SaveCopyAs` —— 只写副本，**不改变当前文档的路径**，用户可以继续在原文件上改。
-    文件名 = 原名_bak_YYYYmmdd_HHMMSS[_tag].docx，与原件同目录。
+    优先 `SaveCopyAs` —— 只写副本，**不改变当前文档的路径**。文件名 =
+    原名_bak_YYYYmmdd_HHMMSS[_tag].docx，与原件同目录。
+
+    **WPS 12.0 实测 `SaveCopyAs` 直接抛「发生意外」**（2026-12，连纯 ASCII 路径也失败），
+    所以带磁盘复制兜底：文档已保存到磁盘且 `Saved` 为 True/1 时 `shutil.copy2`，
+    效果等价；有未保存改动或 Saved 读不出时拒绝静默复制旧文件，直接报错让调用方先保存。
     """
     import os
+    import shutil
     full = doc.FullName
     stem, ext = os.path.splitext(full)
     ts = time.strftime("%Y%m%d_%H%M%S")
     dst = "%s_bak_%s%s%s" % (stem, ts, ("_" + tag) if tag else "", ext or ".docx")
-    doc.SaveCopyAs(dst)
-    return dst
+    try:
+        doc.SaveCopyAs(dst)
+        return dst
+    except Exception as e:
+        print("[wps_bulk] SaveCopyAs 失败（%s），改用磁盘副本兜底" % e)
+    try:
+        saved = doc.Saved
+    except Exception:
+        saved = None
+    if full and os.path.isfile(full) and saved in (True, 1):
+        shutil.copy2(full, dst)
+        return dst
+    raise RuntimeError(
+        "SaveCopyAs 失败，且文档有未保存改动（Saved=False），无法生成可靠副本；"
+        "请先保存文档再重试（坑 69）")
 
 
 def export_pdf_png(doc, pdf_path=None, png_dir=None, dpi=110, pages=None):
@@ -869,6 +918,12 @@ def space_after_table(par, before=6, first_indent=24):
     pf.SpaceBefore = before
     try:
         pf.CharacterUnitFirstLineIndent = 2
+    except Exception:
+        pass
+    # WPS 实测：字符单位一旦设过（charUnit=2），再写 FirstLineIndent 不生效，
+    # 读回来仍是 21pt（10.5pt 字 × 2 字符）。必须先把字符单位清零，绝对磅值才落得下。
+    try:
+        pf.CharacterUnitFirstLineIndent = 0
     except Exception:
         pass
     pf.FirstLineIndent = first_indent

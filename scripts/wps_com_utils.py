@@ -51,16 +51,29 @@ def wb_by(app, name):
     return None
 
 
+_ERROR_CODES = {
+    -2146826281: "#DIV/0!",
+    -2146826246: "#N/A",
+    -2146826259: "#NAME?",
+    -2146826288: "#NULL!",
+    -2146826252: "#NUM!",
+    -2146826265: "#REF!",
+    -2146826273: "#VALUE!",
+}
+
+
 def scan_errors(sh, r1, c1, r2, c2):
     """扫描区域内所有错误值，返回 [(row, col, '#N/A'), ...]。
 
     整块批量读（一次 COM 往返），判断放在 python 里 —— 逐格 Cells().Text
     在万格量级会拖到分钟级，见 references/pits-sheet.md 坑 44。
-    读 .Text（字符串 #N/A / #VALUE! / #DIV/0! / #REF!），
-    不要读 .Value（那是 -2146826246 这类整数，看不出是什么错）。
+
+    **读 .Value，不读 .Text**（2026-12 实测修正）：WPS 的**多格 Range.Text
+    返回 None**，整块读 .Text 会漏掉全部错误；真实错误值在 .Value 里是整数
+    错误码（如 -2146826246 = #N/A），按 _ERROR_CODES 映射回字符串。
     """
     rng = sh.Range(sh.Cells(r1, c1), sh.Cells(r2, c2))
-    vals = rtry(lambda: rng.Text)
+    vals = rtry(lambda: rng.Value)
     if not isinstance(vals, tuple):
         vals = ((vals,),)
     bad = []
@@ -70,6 +83,8 @@ def scan_errors(sh, r1, c1, r2, c2):
         for j, t in enumerate(row):
             if isinstance(t, str) and t.startswith("#"):
                 bad.append((r1 + i, c1 + j, t))
+            elif isinstance(t, int) and not isinstance(t, bool) and t in _ERROR_CODES:
+                bad.append((r1 + i, c1 + j, _ERROR_CODES[t]))
     return bad
 
 

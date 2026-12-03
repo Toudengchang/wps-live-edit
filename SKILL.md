@@ -1,12 +1,12 @@
 ---
 name: wps-live-edit
-version: v25
+version: v26
 description: 通过 win32com 挂载用户已打开的 WPS 文字/表格/演示实例读写内容（.docx/.doc、.xlsx/.xls、.pptx/.ppt）。用于文件被 WPS 独占锁定、不能关也不能另开副本、只改局部内容且必须保住其余格式的场景。两种模式：显性（Activate 并选中目标区域，用户看得见操作）/勿扰（后台静默不抢焦点），执行前必须先确认，没指定就先问。核心：挂载不新建、绝不 Quit、只动目标文档、写入回读再 Save。**硬约束：表格读写一律整块 Range，禁逐格 Cells 循环；源表已有正确值时整块搬运用 copy_paste_values，不要 write 中转，否则会吃掉文本前缀 '、把 18 位数字转科学计数法；源值已有正确值时一律不设 NumberFormat、不转文本、不重写（坑 84）；取值前先 bounded()；app 级开关一律 with State(app) 包住全部业务（大批量写入加 manual_calc=True，保存前 CalculateFull），收尾还原 WPS 默认状态，禁手写备份还原；文档已有内容默认局部改，禁 Content.Delete() 整篇重写（必须重写先 backup_copy）；用户说「我选中的位置」先读 selection() 回显；排版问题先 export_pdf_png 导 PNG 攒一批改；PPT 绝不碰 TextRange.ParagraphFormat，段落分隔只用回车符CR，改完必 Export 导 PNG 核验；脚本运行前必跑 scripts/lint_com.py 自检（R1~R8，R6/R7/R8 硬失败）。写代码前先读 SKILL.md 顶部红线。** 内含 84 条分册坑库（pits-word/sheet/ppt）、API 速查、工程实践，以及表模块 scripts/wps_bulk.py（读写全走它：State/写入降级/数据条实心/隐藏行列/选区读取/整块搬运/文本安全写入/格式尾插裁剪/列宽换算）。给用户展示前先查隐藏行列（坑 67）。挂不上先数 et.exe：WPS 只注册第一个表格实例，et.Application 在正式版已失效（坑 75）。
 ---
 
 # WPS 在用手改文档（挂载式后台编辑）
 
-> 版本 v25（2026-12-02）｜版本号两处：本行 + frontmatter `version`，改版本时两处一起改
+> 版本 v26（2026-12-04）｜版本号两处：本行 + frontmatter `version`，改版本时两处一起改
 
 > ## 开工卡（四行，任何脚本开工前先照抄）
 >
@@ -115,11 +115,13 @@ wb.Save()
 
 ## 挂载与 ProgID（速记）
 
-| 组件 | 首选 | 备选 | MS Office |
+| 组件 | 首选（实测可挂载） | 备选 | MS Office |
 |---|---|---|---|
-| 文字 | `wps.Application` | `kwps.Application` | `Word.Application` |
+| 文字 | **`kwps.Application`** | `wps.Application` | `Word.Application` |
 | 表格 | **`ket.Application`** | `Excel.Application` → `KET.Application` → `et.Application` | 同上（已指向 WPS） |
-| 演示 | `wpp.Application` | `kwpp.Application` | `PowerPoint.Application` |
+| 演示 | **`kwpp.Application`** | `wpp.Application` | `PowerPoint.Application` |
+
+**2026-12 本机 WPS 12.0 实测**：`wps.Application` / `wpp.Application` / `et.Application` 全部报「无效的类字符串」，只有 `kwps` / `kwpp` / `ket` 能通。ProgID 以实测尝试链为准，不要按「正式版 / 抢先版」猜。
 
 **别按「正式版 et / 抢先版 ket」分 ProgID**：2026-11-27 实测 WPS 正式版 `12.1.0.29670` 上 `et.Application` 直接报「无效的类字符串」，只有 `ket` 系能通。`W.attach()` 已内置尝试链 `TABLE_PROGIDS = ("ket.Application", "Excel.Application", "KET.Application", "et.Application")`，第一个挂上的胜出，全失败才抛错并带上最后一次错误——**不要自己写单个 ProgID 去试**。
 
@@ -305,7 +307,7 @@ W.table_widths(tbl, [22, 46, 32])          # 百分比列宽，合计必须 100
 W.space_after_table(doc.Paragraphs.Item(12))   # 表后首段：SpaceBefore=6 + FirstLineIndent=24
 ```
 
-- 只设 `CharacterUnitFirstLineIndent`（按字符）在表格后可能不生效，必须用绝对 `FirstLineIndent` 兜底（12pt 字 = 2 字符 ≈ 24）。
+- 只设 `CharacterUnitFirstLineIndent`（按字符）在表格后可能不生效，必须用绝对 `FirstLineIndent` 兜底（12pt 字 = 2 字符 ≈ 24）。**WPS 实测：字符单位设过（=2）后再写 `FirstLineIndent=24` 不生效，读回仍是 21pt**；`space_after_table()` 已先清零字符单位再写绝对磅值。
 - 列宽给百分比、不给固定磅值：含"某某某业务管理员"这类 8 字角色名的列**不低于 22%**，否则必折行。
 - 改列宽不要整表重建——`Cell.Range.Text` 替换能保住列宽和用户手改内容。
 
@@ -408,7 +410,7 @@ sys.path.insert(0, r"<技能目录>\scripts")
 import wps_bulk as W
 
 pythoncom.CoInitialize()
-app = win32.GetActiveObject("kwpp.Application")   # 抢先版；正式版 wpp.Application
+app = win32.GetActiveObject("kwpp.Application")   # 实测可挂载；wpp.Application 在本机报无效类字符串
 
 with W.State(app):          # PPT 只备份到 DisplayAlerts，其余自动跳过
     # 1. 定位演示文稿（PPT 没有按名字取的口子，只能遍历比对 Name）
@@ -546,7 +548,7 @@ with W.State(app, manual_calc=True):   # 5 开关进入备份-改，收尾还原
     W.copy_paste_values(sh, "B2:M31", sh2, "S2")    # 整块搬运：严格 Activate 顺序（坑 76 / 78）
     W.trim_extra_rows(sh, 101, 2, "A", "P")         # 贴格式后擦掉多余行（坑 74）
     W.unmerge_write_merge(sh, "T2:AD3", rows, ["T2:AD2", "T3:AD3"])  # 拆-写-并
-    print(W.scan(sh, addr))            # 扫 # 开头（#### 列宽 vs 真错误值）
+    print(W.scan(sh, addr))            # 扫字面 # + 真实错误码（-2146826246 → #N/A）
     print(W.diff(a, b))                # 两块数据纯 Python 比对
     W.databar_solid(sh, "D1:H24")      # 数据条改实心（WPS 里 0=实心）+ 去中轴（坑 64）
     W.export_png(sh, "D1:H24", png)    # 导 PNG 肉眼核验实心/渐变
@@ -561,7 +563,7 @@ W.unsaved_books(app)                   # 清点所有未保存的簿
 
 `W.write` 返回 `'bulk' / 'row' / 'cell'`：不是 `'bulk'` 就说明走了降级，必须回读核对（坑 66）。`W.guard_saved(wb, on_unsaved="warn")` 只告警不中断，用于「照常写、但不替用户保存」。`W.show(...)` 返回 `(sheet名, 选区地址, 告警文本)`，告警非空必须写进给用户的回复（坑 67）。`unhide=True` 只把 `EntireColumn.Hidden` 拨回 `False`、**不碰列宽**（隐藏列本来就没丢宽度，取消隐藏自然恢复原宽），只有宽度确实为 0 的列才由 `fix_zero_col_width` 兜底补 8.43（坑 79）。
 
-**`W.copy_values` 已废弃**（没做 Activate，大区域会贴残留剪贴板且零报错，坑 78）：内部已转调 `W.copy_paste_values` 并打印废弃提示，旧脚本行为被就地修好，但新脚本请直接用 `copy_paste_values`。`copy_paste_values` 返回 `(行数, 列数)`，`verify=True` 时目标首格为空会抛 `RuntimeError`。
+**`W.copy_values` 已废弃**（没做 Activate，大区域会贴残留剪贴板且零报错，坑 78）：内部已转调 `W.copy_paste_values` 并打印废弃提示，旧脚本行为被就地修好，但新脚本请直接用 `copy_paste_values`。`copy_paste_values` 返回 `(行数, 列数)`，`verify=True` 时目标首格为空会抛 `RuntimeError`（**仅贴值 / 全部才校验首格；`paste_type=-4122` 只贴格式，不校验**）。
 
 文字（Word）侧同样走 `wps_bulk`，不要自己写 Range 循环：
 

@@ -81,16 +81,16 @@ W.show(app, wb, sh, "A1:J20")           # 切表 + 选中，显性收尾
 | `read(sh, addr)` / `write(sh, addr, rows)` | 整块读回 / 整块写入；`write` 失败自动降级（整块→按行→按格，默认上限 200 格），返回 `'bulk'/'row'/'cell'` | 坑 5 / 26 / 44 / **66** |
 | `write_text(sh, addr, rows)` | 先 `NumberFormat='@'` → 写值 → 还原原格式；防 18 位纯数字转科学计数法。**仅限无法整块搬运、必须逐值写入时**；源表已有正确值一律 `copy_paste_values`，不设格式 | **坑 77 / 84** |
 | `write_formula(sh, addr, fs)` | 整块写公式 | 坑 11 |
-| `copy_paste_values(src_sh, src, dst_sh, dst, paste_type=-4163, verify=True)` | 整块搬运：源簿/源表 Activate → Select → Copy → 目标簿/表 Activate → Select → PasteSpecial；校验首格非空与 `CutCopyMode` 归零，返回 `(行数, 列数)` | **坑 76 / 78** |
+| `copy_paste_values(src_sh, src, dst_sh, dst, paste_type=-4163, verify=True)` | 整块搬运：源簿/源表 Activate → Select → Copy → 目标簿/表 Activate → Select → PasteSpecial；`CutCopyMode` 归零；首格非空校验只对贴值/全部（-4163/-4104），`-4122` 只贴格式不校验。返回 `(行数, 列数)` | **坑 76 / 78** |
 | `copy_values(...)` | **已废弃**：内部转调 `copy_paste_values` 并打印废弃提示（旧调用行为被就地修好） | **坑 78** |
 | `trim_extra_rows(sh, first_extra_row, n_extra, col_from="A", col_to="P", ref_row=None)` | 格式尾插后擦多余行：`ClearFormats` + 行高对齐「多余区下一行」；`n_extra<=0` 直接返回 0 | **坑 74** |
 | `unmerge_write_merge(sh, addr, rows, merges)` | 拆合并 → 写值 → 恢复合并 | 标题行整块粘贴 |
 | `bounded(sh, max_rows)` | `UsedRange` 截断，防整列 | 坑 62 |
-| `scan(sh, addr=None)` | 整块扫 `#`，区分列宽与真错误；`addr=None` 自动 `bounded` | 坑 37 / 44 / 62 |
+| `scan(sh, addr=None)` | 整块扫字面 `#` 与真实错误码（`-2146826246 → #N/A`）；WPS 多格 `.Text` 返回 `None`，故读 `.Value`；`addr=None` 自动 `bounded` | 坑 37 / 44 / 62 |
 | `diff(a, b, tol)` | 两块 tuple 逐格比对（内存里） | 零差异验收 |
 | `component(app)` | 返回 `'word' / 'excel' / 'ppt' / ''`：按 `Documents`/`Workbooks`/`Presentations` 判断，**不看 `app.Name`**（会伪装） | 坑 65 / 70 |
 | `doc_stat(doc)` | 文字文档指纹 `{name, saved, chars, paragraphs, tables, shapes}`，写入前后各取一次判断用户是否手改过 | 坑 69 |
-| `backup_copy(doc, tag=None)` | `SaveCopyAs` 另存 `原名_bak_时间戳` 副本，**不改变当前文档路径**；整篇重写前必调 | 坑 69 |
+| `backup_copy(doc, tag=None)` | 优先 `SaveCopyAs` 另存 `原名_bak_时间戳` 副本，**不改变当前文档路径**；WPS 12.0 的 `SaveCopyAs` 实测抛「发生意外」，已带磁盘 `shutil.copy2` 兜底（要求 `Saved` 为 True/1，有未保存改动或读不出 Saved 直接报错）。整篇重写前必调 | 坑 69 |
 | `export_pdf_png(doc, pdf_path=None, png_dir=None, dpi=110, pages=None)` | `ExportAsFixedFormat(path, 17)` + PyMuPDF 渲染 PNG，返回路径列表；排版自检用 | 坑 72 |
 | `keep_table(tbl, keep_last=False)` | 整表 `KeepWithNext=True`，末行关掉（2 次 Range 调用，不逐行） | 坑 71 |
 | `table_widths(tbl, pcts)` | `PreferredWidthType=2` + 百分比列宽；长度/合计校验不过直接抛错 | 坑 71 |
@@ -99,7 +99,7 @@ W.show(app, wb, sh, "A1:J20")           # 切表 + 选中，显性收尾
 | `check(app)` | 收尾体检，返回 dict 含 `ok` 与 `component`；**按组件判 `DisplayAlerts`**（文字 -1/-2/0、演示 1/2、表格 True/False），只检查实际存在的属性 | 强制规则 A / 坑 70 |
 | `assert_clean(app)` | 体检不过直接抛错，收尾必调 | 强制规则 A / 坑 63 |
 | `unsaved_books(app)` | 列出所有 `Saved=False` 的簿，收尾清点用 | 坑 63 |
-| `guard_saved(obj, allow_unsaved=False, on_unsaved="raise")` | 工作簿或文字文档都行；`Saved=False` 时抛错（用户有未保存改动，先问）；`on_unsaved="warn"` 只告警不中断（照常写、不代存） | 坑 63 / 69 |
+| `guard_saved(obj, allow_unsaved=False, on_unsaved="raise")` | 工作簿 / 文字文档 / 演示文稿都行；`Saved` 为 `False` **或 0**（PPT 返回 0/1）时抛错（用户有未保存改动，先问）；`on_unsaved="warn"` 只告警不中断（照常写、不代存） | 坑 63 / 69 |
 | `show(app, wb, sh, addr, unhide=False)` | 切表 + 选中 + 清 `CutCopyMode`；先查隐藏行列，命中打印告警，返回 `(sheet名, 选区, 告警文本)`；`unhide=True` 临时取消隐藏（**不许 Save**） | 收尾展示 / 坑 67 |
 | `hidden_axes(sh, addr)` | 返回 `(隐藏列字母列表, 隐藏行号列表)`，展示前必查 | 坑 67 |
 | `databar_solid(sh, addr)` | 数据条改实心（WPS：`0`=实心）+ `AxisPosition=2` 去中轴；`fcs.Item(i)` 失败退 `fcs(i)`；`Count>0` 却一个都没命中、或个别失败时**必须打印告警**，不许静默返回 0 | 坑 64 / P2 |

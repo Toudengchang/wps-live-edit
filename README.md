@@ -123,7 +123,7 @@ W.assert_clean(app)         # 不过就抛错，不许带着脏状态报完成
 | 75 第二个实例挂不上 | WPS 只把**第一个**表格实例注册进 COM，`OBJID_NATIVEOM` 已阉割；正式版 `et.Application` 直接报「无效的类字符串」 | `attach()` 改多 ProgID 尝试链（ket 优先）；挂不上先数 `et.exe`，**绝不为腾位置 Quit** |
 | 76 值吃文本前缀 | 源值里 `'` 是真字符，`Value` 赋值当语法前缀吃掉，19 变 18 | 整块搬运走 `copy_paste_values`（Copy + PasteSpecial），不用 `write` 中转 |
 | 77 18 位转科学计数法 | General 下写纯数字字符串按数字解释，超 double 精度，精度**不可逆**丢失 | `write_text()`：先 `NumberFormat='@'` 写完再还原；**仅限必须逐值写入**，整块搬运优先 `copy_paste_values`（见坑 84） |
-| 78 Copy 后不 Activate | 在非活动表上 `PasteSpecial` 贴的是残留剪贴板，427 万格「3.6 秒成功」、行序错乱、零报错 | `copy_paste_values()` 强制双向 Activate + 校验首格与 `CutCopyMode`；`copy_values` 废弃转调 |
+| 78 Copy 后不 Activate | 在非活动表上 `PasteSpecial` 贴的是残留剪贴板，427 万格「3.6 秒成功」、行序错乱、零报错 | `copy_paste_values()` 强制双向 Activate + 校验贴值首格（只贴格式跳过）与 `CutCopyMode`；`copy_values` 废弃转调 |
 
 一句话：**「快得不正常 + 差异数为零」就是粘贴贴错了；函数不报错不等于贴对了，必须比差异数。**
 
