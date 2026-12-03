@@ -151,14 +151,14 @@ sys.path.insert(0, r"<技能目录>\scripts")
 import wps_bulk as W
 
 app = W.attach()
-with W.State(app):          # 进入：备份全部存在的开关 + 关弹窗；退出：无条件还原
+with W.State(app):          # 进入：备份全部存在的开关 + 关弹窗；退出：按 WPS 默认状态还原
     ...                     # 全部业务写在这里
 W.assert_clean(app)         # 体检不通过直接抛错，不许带着脏状态报完成
 ```
 
 **为什么禁止手写**：手写的 `bak = app.X` / `app.X = False` / `finally` 一旦中途抛异常（`com_error -2147352567` 这类），还原那行就永远执行不到。`State` 用 `__exit__` 兜底，异常路径同样还原；PPT 上不存在的属性自动跳过（坑 46）。
 
-**大批量写入要开手动计算**：`State` 默认把 `Calculation` 拨回自动（`-4105`），照标准模板写几万格会全程边写边重算，反而更慢。这时写 `with W.State(app, manual_calc=True):`（进入切 `-4135`，退出仍还原用户原值），**并且保存前必须自己 `app.CalculateFull()`**——手动计算期间不 `CalculateFull`，存下去就是旧值（坑 60 / 坑 68）。只改几十个单元格别开，用默认参数最省事。
+**大批量写入要开手动计算**：`State` 默认把 `Calculation` 拨回自动（`-4105`），照标准模板写几万格会全程边写边重算，反而更慢。这时写 `with W.State(app, manual_calc=True):`（进入切 `-4135`，退出按 WPS 默认状态还原为自动，**不是还原开工原值**，坑 83），**并且保存前必须自己 `app.CalculateFull()`**——手动计算期间不 `CalculateFull`，存下去就是旧值（坑 60 / 坑 68）。只改几十个单元格别开，用默认参数最省事。
 
 **收尾体检（不通过就修）：**
 

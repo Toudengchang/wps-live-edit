@@ -75,7 +75,8 @@ class Hit(object):
 
     def __str__(self):
         c = ("    " + self.code.strip())[:110] if self.code else ""
-        return "  [%s] 第 %d 行  %s%s" % (self.rule, self.lineno, self.msg, ("\n" + c) if c else "")
+        pos = ("第 %d 行" % self.lineno) if self.lineno > 0 else "全文"
+        return "  [%s] %s  %s%s" % (self.rule, pos, self.msg, ("\n" + c) if c else "")
 
 
 def _noqa(lines, lineno):
@@ -154,6 +155,18 @@ def _call_names(tree):
     return names
 
 
+def _first_line(tree, pred):
+    """返回 AST 中第一个满足 pred 的节点行号（找不到返回 0）。
+    全文级规则用它给出可定位的锚点，避免报「第 0 行」。"""
+    best = 0
+    for n in ast.walk(tree):
+        if pred(n):
+            ln = getattr(n, "lineno", 0)
+            if ln and (best == 0 or ln < best):
+                best = ln
+    return best
+
+
 def check_source(path):
     # 入参加固（2026-11-30 安全检测整改项 3）：路径规范化 + 后缀白名单。
     # 本工具只做本地静态检查，只读 .py/.pyw 源码，不联网、不写入、不执行被检查代码。
@@ -212,11 +225,15 @@ def check_source(path):
                     and isinstance(node.ctx, ast.Load) and not _in_ppt_text_chain(node):
                 hits.append(Hit("R5", ln, "循环内读 .%s —— 整块读回后在 Python 里处理" % node.attr, code))
 
-    # R4 全文级
-    cells_n = src.count("Cells(")
+    # R4 全文级：按 AST 统计，注释/字符串里的 Cells( 不算
+    cells_n = sum(1 for n in ast.walk(tree)
+                  if isinstance(n, ast.Attribute) and n.attr in CELL_ATTRS)
     has_bulk = ('Range("' in src) or ("Range('" in src) or ("Range(f\"" in src) or ("Range(addr" in src) or (".Range(" in src and "Value" in src)
     if cells_n > 8 and not has_bulk:
-        hits.append(Hit("R4", 0, "全文出现 Cells( %d 次且没有整块 Range 地址 —— 疑似逐格拼装" % cells_n))
+        first_cells = _first_line(tree, lambda n: isinstance(n, ast.Attribute) and n.attr in CELL_ATTRS)
+        hits.append(Hit("R4", first_cells,
+                        "全文出现 Cells( %d 次且没有整块 Range 地址 —— 疑似逐格拼装"
+                        % cells_n, lines[first_cells - 1] if first_cells else ""))
 
     # R6 / R7（对应坑 63：示例即规范，示例写错等于规则作废）
     # 模块自身（定义了 State / check 的文件）跳过，避免 wps_bulk.py 自报
@@ -258,9 +275,12 @@ def check_source(path):
         # R7：有保存动作却没有体检（AST 判定，注释里写 check( 不算）
         names = _call_names(tree)
         if (names & SAVE_CALLS) and not (names & CHECK_CALLS):
-            hits.append(Hit("R7", 0,
+            save_ln = _first_line(
+                tree, lambda n: isinstance(n, ast.Call) and _attr_name(n.func) in SAVE_CALLS)
+            hits.append(Hit("R7", save_ln,
                             "有保存动作但没有任何 check(app)/assert_clean(app) 调用 —— "
-                            "保存前后必须体检，且先判 wb.Saved（用 W.guard_saved / W.assert_clean）"))
+                            "保存前后必须体检，且先判 wb.Saved（用 W.guard_saved / W.assert_clean）",
+                            lines[save_ln - 1] if 0 < save_ln <= len(lines) else ""))
 
     # R8（坑 82）：.NET 方法名，全局扫，不受循环限制
     for node in ast.walk(tree):
@@ -285,9 +305,20 @@ def check_source(path):
                     if isinstance(t, ast.Attribute) and t.attr in ("Value", "Value2"):
                         val_assign = True
         if has_nf and ((_call_names(tree) & {"write", "write_text"}) or val_assign):
-            hits.append(Hit("W2", 0,
-                            "NumberFormat 与逐值写入同现 —— 先确认是否必须逐值写；"
-                            "源表已有正确值时优先 copy_paste_values，不要顺手设格式（坑 84）"))
+            nf_ln = _first_line(
+                tree, lambda n: isinstance(n, ast.Attribute) and n.attr == "NumberFormat")
+            write_ln = _first_line(
+                tree, lambda n: isinstance(n, ast.Call) and _attr_name(n.func) in ("write", "write_text")) \
+                or _first_line(
+                    tree, lambda n: isinstance(n, ast.Assign) and any(
+                        isinstance(t, ast.Attribute) and t.attr in ("Value", "Value2")
+                        for t in n.targets))
+            anchor = nf_ln or write_ln
+            hits.append(Hit("W2", anchor,
+                            "NumberFormat 与逐值写入（第 %d 行）同现 —— 先确认是否必须逐值写；"
+                            "源表已有正确值时优先 copy_paste_values，不要顺手设格式（坑 84）"
+                            % write_ln,
+                            lines[anchor - 1] if 0 < anchor <= len(lines) else ""))
 
     # 去重（同一行同一规则只报一次）
     seen = set()

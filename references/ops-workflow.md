@@ -95,7 +95,7 @@ W.show(app, wb, sh, "A1:J20")           # 切表 + 选中，显性收尾
 | `keep_table(tbl, keep_last=False)` | 整表 `KeepWithNext=True`，末行关掉（2 次 Range 调用，不逐行） | 坑 71 |
 | `table_widths(tbl, pcts)` | `PreferredWidthType=2` + 百分比列宽；长度/合计校验不过直接抛错 | 坑 71 |
 | `space_after_table(par, before=6, first_indent=24)` | 表后首段：`SpaceBefore` + 绝对 `FirstLineIndent` 兜底 | 坑 71 |
-| `State(app, manual_calc=False, screen_off=False)` | `with` 包住，备份**全部存在的** 5 开关 → 关弹窗 → 退出无条件还原（异常路径也还原，PPT 缺失属性自动跳过）；`manual_calc=True` 进入切 `-4135` 手动计算、`screen_off=True` 进入关刷新，**退出都还原用户原值**；默认参数与 v18 一致 | 强制规则 A / 坑 63 / 坑 68 |
+| `State(app, manual_calc=False, screen_off=False)` | `with` 包住，备份**全部存在的** 5 开关 → 关弹窗 → 退出按 WPS 默认状态还原（异常路径也还原，PPT 缺失属性自动跳过）；`manual_calc=True` 进入切 `-4135` 手动计算、`screen_off=True` 进入关刷新，**退出都按 WPS 默认状态还原，不是还原开工原值**（坑 83）；默认参数与 v18 一致 | 强制规则 A / 坑 63 / 坑 68 |
 | `check(app)` | 收尾体检，返回 dict 含 `ok` 与 `component`；**按组件判 `DisplayAlerts`**（文字 -1/-2/0、演示 1/2、表格 True/False），只检查实际存在的属性 | 强制规则 A / 坑 70 |
 | `assert_clean(app)` | 体检不过直接抛错，收尾必调 | 强制规则 A / 坑 63 |
 | `unsaved_books(app)` | 列出所有 `Saved=False` 的簿，收尾清点用 | 坑 63 |

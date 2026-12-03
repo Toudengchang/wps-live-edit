@@ -31,7 +31,7 @@
 | 动作 | 直接对目标对象读写 | 像人一样：激活工作簿 → 激活 sheet → 选中目标区域 → 写入 |
 | 适用 | 你还要用电脑干别的 | 调试 / 演示，你要盯着它操作 |
 
-- **善后强制还原**：`DisplayAlerts`、`ScreenUpdating`、`Calculation` 等 app 级开关先备份、后修改、`finally` 恢复，结束还有一次状态体检，不会把你的 WPS 改得"不受控制"。
+- **善后强制还原**：`DisplayAlerts`、`ScreenUpdating`、`Calculation` 等 app 级开关由 `with State(app)` 统一收尾，**一律回到 WPS 默认状态（自动计算 / 警告开 / 刷新开），不还原开工时的特殊设置**；开工值与默认值不同时打印一行差异告警（备份只用于这条告警），结束还有一次状态体检，不会把你的 WPS 改得"不受控制"。
 
 ## 防止「又写逐格代码」（v16 新增的三层机制）
 
@@ -62,7 +62,7 @@ v16 把约束前置到了 description、红线、lint 三层，2026-11-10 又出
 ```python
 import wps_bulk as W
 app = W.attach()
-with W.State(app):          # 进入备份全部存在的开关，退出无条件还原（异常路径也还原）
+with W.State(app):          # 进入备份全部存在的开关，退出按 WPS 默认状态还原（异常路径也还原）
                             # 大批量写入写 manual_calc=True，保存前 app.CalculateFull()（坑 68）
     W.guard_saved(wb)       # 用户有未保存改动时先问，不直接 Save
     ...

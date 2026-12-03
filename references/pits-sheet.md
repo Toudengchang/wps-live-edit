@@ -1012,7 +1012,7 @@ W.show(app, wb, sh, "AD11:AM11", unhide=True)    # 取消隐藏 + 列宽 8.43 + 
 
 ```python
 app = W.attach()
-with W.State(app, manual_calc=True):   # 进入切 -4135（手动），退出还原用户原值
+with W.State(app, manual_calc=True):   # 进入切 -4135（手动），退出按 WPS 默认状态还原（坑 83）
     wb = W.book(app, "台账")
     sh = W.sheet(wb, "明细")
     W.write(sh, "A2:J20001", rows)
@@ -1022,7 +1022,7 @@ with W.State(app, manual_calc=True):   # 进入切 -4135（手动），退出还
 W.assert_clean(app)
 ```
 
-- `manual_calc=True` 只改进入时的那一步，退出仍按原值还原，不会把用户的自动计算关掉。
+- `manual_calc=True` 只改进入时的那一步，退出仍按 WPS 默认状态还原为自动，不会把用户的自动计算关掉（坑 83）。
 - `screen_off=True` 同理（进入关 `ScreenUpdating`），超大批量可与 `manual_calc` 同时开。
 - **默认参数行为与 v18 完全一致**，既有脚本一行不改。
 - 只改几十个单元格不要开，自动计算更快也更安全。
