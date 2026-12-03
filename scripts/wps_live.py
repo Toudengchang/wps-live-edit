@@ -19,6 +19,7 @@
 import argparse
 import io
 import os
+import re
 import sys
 import time
 
@@ -101,6 +102,17 @@ def clean(txt):
     return txt.replace("\r", "").replace("\x07", "").strip()
 
 
+# 显示层净化：文档内容直出终端前，剥掉 ANSI 转义与 C0 控制符，并把换行压成空格，
+# 防止伪造日志行 / 终端控制（clean() 本身服务 replace 的定位匹配，不能动）。
+_CTRL = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_WS = re.compile(r"[\r\n\t]+")
+
+
+def safe_display(txt):
+    """只用于 print，不改数据。段落仍是一段一行（调用方逐段 print）。"""
+    return _WS.sub(" ", _CTRL.sub("", txt)).strip()
+
+
 def replace_all(doc, old, new, cell_only=False):
     """字符定位法替换。WPS 的 Find.Execute(Replace=2) 会假成功，因此不用它。
 
@@ -161,7 +173,7 @@ def cmd_dump(app, args):
         return 1
     n = 0
     for idx, (txt, st) in enumerate(para_items(doc), 1):
-        s = clean(txt)
+        s = safe_display(clean(txt))
         if not s:
             continue
         r = doc.Range(st, st + len(txt))
@@ -188,7 +200,7 @@ def cmd_find(app, args):
         cnt = txt.count(args.needle)
         if cnt:
             total += cnt
-            print("[%03d] 命中 %d 次 | %s" % (idx, cnt, clean(txt)[:80]))
+            print("[%03d] 命中 %d 次 | %s" % (idx, cnt, safe_display(clean(txt))[:80]))
     print("--- 共命中 %d 次 ---" % total)
     return 0
 

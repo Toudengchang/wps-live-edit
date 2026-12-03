@@ -40,7 +40,7 @@
 | 层 | 位置 | 作用 |
 |---|---|---|
 | 1 | `description` | 技能列表里 100% 被读到的文本，直接写明"必须整块 Range、禁止逐格、先跑 lint" |
-| 2 | SKILL.md 顶部「⛔ 红线」+ 六条铁律第 1 条 | 加载技能必读区，8 条硬约束在最前面，不等读到标准流程 |
+| 2 | SKILL.md 顶部「⛔ 红线」+ 六条铁律第 1 条 | 加载技能必读区，11 条硬约束在最前面，不等读到标准流程 |
 | 3 | `scripts/wps_bulk.py` + `scripts/lint_com.py` | **给现成函数，不给禁令**；再加一个静态检查器，跑一下就知道有没有逐格 |
 
 关键认知：**禁令不如模板**。有 `W.read` / `W.write` 可抄，AI 就不会自己拼 `Cells` 循环；`lint_com.py` 用 AST 找 `for` 循环里的单格访问，命中返回非 0，是唯一能自动发现"又犯了"的关卡。
@@ -53,16 +53,17 @@ v16 把约束前置到了 description、红线、lint 三层，2026-11-10 又出
 
 | 改动 | 内容 |
 |---|---|
-| 开工卡 | SKILL.md 首屏三行：`attach()` → `with State(app):` → `assert_clean(app)`，抄完就合规 |
+| 开工卡 | SKILL.md 首屏三行：`attach()` → `with State(app):` → `assert_clean(app)`，抄完就合规（大批量写入用 `State(app, manual_calc=True)`） |
 | 三节示例全改 | 文字 / 表格 / 演示的标准流程全部 `with W.State(app):` 包住，手写备份还原彻底删除 |
 | 铁律第 6 条 | 善后改为「禁止手写」，手写即违规；动簿前先 `guard_saved` 读 `Saved` |
-| lint R6 / R7 | R6：裸写 app 开关且全文无 `State(` → 判失败；R7：有 `Save` 却无 `check(` / `assert_clean(` → 判失败。硬失败，不给豁免 |
+| lint R6 / R7 | R6：手写 app 开关（State 块外裸写 / 块内重复手写都算）→ 判失败；R7：有 `Save` 却无 `check(` / `assert_clean(` 调用 → 判失败。硬失败，不给豁免 |
 | 坑 63 | 记录「示例即规范」这条元规则，防止下次改技能又写出更短但不合规的示例 |
 
 ```python
 import wps_bulk as W
 app = W.attach()
 with W.State(app):          # 进入备份全部存在的开关，退出无条件还原（异常路径也还原）
+                            # 大批量写入写 manual_calc=True，保存前 app.CalculateFull()（坑 68）
     W.guard_saved(wb)       # 用户有未保存改动时先问，不直接 Save
     ...
     wb.Save()
@@ -82,11 +83,96 @@ W.assert_clean(app)         # 不过就抛错，不许带着脏状态报完成
 
 一句话：**回读值只能证明"赋值成功"，证明不了"用户看到的效果"**——数据条要导图看，展示要先查隐藏状态。
 
+## 规则写了但不生效：v19 修的六件事
+
+2026-11-17 有人拿 v13→v18 的提交做实测评估，指出一批「文档里写了、代码里没做到」的问题。逐条核对，全部属实：
+
+| 问题 | 真相 | 处理 |
+|---|---|---|
+| R3 是幽灵规则 | `lint_com.py` 的 docstring 写着 R3，实现里根本没有；ops-workflow 的规则表也没有 R3 | 补真实现：循环内逐格写 `Range(...).Value/.Value2/.Formula =` 命中 |
+| R6 被整体放行 | 判定条件是「全文没有 `State(`」，于是**只要文件里出现过一次 State，后面所有手写开关都不管了** | 改 AST 逐行判定：块外裸写、块内重复手写都命中，且不给 noqa 豁免 |
+| R5 误报 PPT | PPT 遍历 `shape.TextFrame.TextRange.Text` 是正常写法，却按「循环内读 .Text」报错 | 识别 `TextFrame`/`TextRange` 链并排除 |
+| R7 能被注释蒙过 | 用子串 `"check(" in src` 判定，注释里写一行 `# check(app)` 就通过 | 改 AST 收集真实调用名，注释和字符串不算 |
+| State 强制自动重算 | `State` 进入时把 `Calculation` 拨回 `-4105`，照标准模板写几万格反而全程重算，与坑 17 冲突 | 新增 `manual_calc=True` / `screen_off=True` 参数，默认行为不变（坑 68） |
+| `attach()` 自愈可能挂错实例 | 重建类型缓存后只 `print` 一句就返回，可能已经挂到另一个 WPS 实例 | 重建前后比对 `Windows.Count`，不一致直接 `raise` |
+| `databar_solid` 静默返回 0 | 集合取不到或一个都没命中时，返回 0 和「本来就没有数据条」无法区分 | 加 `fcs(i)` 回退，`Count>0` 却 0 命中必须告警 |
+
+一句话：**规则只有落到 AST 判定上才算规则，写在 docstring 里的叫愿望。**
+
+## 改已有文档：v20 修的"重写病"
+
+2026-11-18 现场：为修 4 处排版（表格跨页、副标题换行、列宽折行、章标题孤行），连续 5 次「清空正文 → 整篇重写」。同一份文档被反复重写，用户手工改过的编制人、更新频率被其中一次覆盖。
+
+| 坑 | 真相 | 处理 |
+|---|---|---|
+| 69 整篇重写 | 把"整篇新建"的写法用在"排版微调"上，`Content.Delete()` 把"哪些是用户改的"这个信息彻底丢掉 | 新增判定节：首次创建才允许整篇写；已有内容默认局部改；必须重写先 `backup_copy` 并明说会覆盖手改 |
+| 70 check 误判文字 | 文字组件 `DisplayAlerts` 是 `-1/-2/0`，v19 按 `is True` 判，把正常的 `-2` 报成脏；顺带发现 PPT 的 `1/2` 也一直误报 | `check()` 按组件分支（`component()` 识别 Documents/Workbooks/Presentations，不看会伪装的 `app.Name`） |
+| 71 表格排版 | 表头留页底、表后首段贴表、列宽过窄角色名折行 | `keep_table` / `space_after_table` / `table_widths` 三件套 |
+| 72 只读文本看不出排版 | 跨页、折行、孤行都是渲染层的事，读 `Range.Text` 永远读不出来 | `export_pdf_png` 导 PDF 渲染 PNG 逐页看，问题攒一批改一次 |
+
+一句话：**改已有文档的第一原则是"不动用户改过的地方"，第二原则是"一次改完"，不是"重写一遍更干净"。**
+
+## 复制粘贴与多实例：v21 补的六条
+
+2026-11-27 三份现场需求单，来自同一天的三次翻车：用户说「我选中的位置」脚本没读选区、贴格式后多出空框、第二个 WPS 实例怎么也挂不上、19 位数字编码贴过去少了一位、18 位纯数字变科学计数法、427 万格粘贴 3.6 秒「成功」其实全错。
+
+| 坑 | 真相 | 处理 |
+|---|---|---|
+| 73 不读选区 | 用户已选中一块区域，脚本按自己算的区间写，漏了两行 | `selection(app)` 读选区并回显；WPS 的 `Selection` 直接是 Range、**没有 `.Type`** |
+| 74 格式尾插留空框 | `PasteSpecial(-4122)` 按源行数整块贴；`ClearFormats()` 清不掉行高 | `trim_extra_rows()`：清格式 + 行高对齐「多余区下一行」，不硬写 13.5 |
+| 75 第二个实例挂不上 | WPS 只把**第一个**表格实例注册进 COM，`OBJID_NATIVEOM` 已阉割；正式版 `et.Application` 直接报「无效的类字符串」 | `attach()` 改多 ProgID 尝试链（ket 优先）；挂不上先数 `et.exe`，**绝不为腾位置 Quit** |
+| 76 值吃文本前缀 | 源值里 `'` 是真字符，`Value` 赋值当语法前缀吃掉，19 变 18 | 整块搬运走 `copy_paste_values`（Copy + PasteSpecial），不用 `write` 中转 |
+| 77 18 位转科学计数法 | General 下写纯数字字符串按数字解释，超 double 精度，精度**不可逆**丢失 | `write_text()`：先 `NumberFormat='@'` 写完再还原；**仅限必须逐值写入**，整块搬运优先 `copy_paste_values`（见坑 84） |
+| 78 Copy 后不 Activate | 在非活动表上 `PasteSpecial` 贴的是残留剪贴板，427 万格「3.6 秒成功」、行序错乱、零报错 | `copy_paste_values()` 强制双向 Activate + 校验首格与 `CutCopyMode`；`copy_values` 废弃转调 |
+
+一句话：**「快得不正常 + 差异数为零」就是粘贴贴错了；函数不报错不等于贴对了，必须比差异数。**
+
+## 安全与口径：v22 修的四条 + 六项整改
+
+2026-11-30 三份现场需求单：一次平台安全检测（6 项）、一次「取消隐藏后列宽全塌」、一次「删行后两条都静默出错」。
+
+| 坑 | 真相 | 处理 |
+|---|---|---|
+| 79 取消隐藏改列宽 | `unhide` 里顺手 `ColumnWidth = 8.43` 是**无差别覆盖**，模板十列全塌，手机号变 `1.88E+10` | 只动 `Hidden`；宽度为 0 才由 `fix_zero_col_width` 兜底。附带发现 COM `ColumnWidth` 与 XML `width` **恒差 0.625** → 新增 `set_col_width()` |
+| 80 删行后跨 sheet 公式失真 | 引用区域随删行收缩，`LET` 链重算不可靠；回读公式文本全对、没有错误值，数字全错 | 从母版 `CalculateFull` 后整块 `PasteSpecial(-4163)` 固化，副本 vs 母版 `W.diff` **必须 0** |
+| 81 `End(xlUp)` 漏读 | 实际 1804 行报 1701：末行有空行 + 筛选态 + 删行后缓存未刷新 | 行数统一 `WorksheetFunction.CountA / CountIf`；`"<>某值"` **会把空单元格算进去**，要 `CountIfs(rng,"<>X",rng,"<>")` |
+| 82 .NET 方法名 | `addr.Split(":")` 是 VBA 写法，Python `str` 上不存在；吞在 `except: pass` 里整批静默失败 | 全小写（`split/strip/切片/zfill`）；`lint_com.py` 新增 **R8** 静态拦截 |
+
+安全检测整改 6 项（不改功能、不加限制）：① `SKILL.md` frontmatter 加 `version` + 正文版本行，`VERSION.txt` 只是维护用的变更记录、**送检/上传包可以不含**，包名带版本；② 新增「依赖与许可」节，明确 PyMuPDF 是 **AGPL-3.0**、可选、不打包不分发（不换库）；③ `lint_com.py` 入参 `realpath` 规范化 + 只收 `.py/.pyw`；④ `wps_live.py` 输出前过 `safe_display()` 剥 ANSI / 控制符（**不动 `clean()`**，它服务替换定位）；⑤⑥ 新增 `requirements.txt`，`pywin32>=306,<312`、`pymupdf>=1.23,<2`，用区间不写死 `==`。
+
+一句话：**「取消隐藏」只该改可见性，「核行数」只该用计数函数——顺手做的那一步，通常就是事故本身。**
+
+## 收尾还原成什么：v23 改的口径
+
+2026-11-30 一句判断定下来的：**几乎没人会主动把计算模式设成手动、或关掉警告，结束时就恢复默认状态——那才是 WPS 的"默认状态"。**
+
+| 坑 | 真相 | 处理 |
+|---|---|---|
+| 83 `State` 还原原值被判脏 | `State.__exit__` 忠实还原开工原值，`check()` 却拿默认值（`-4105`/`True`/`0`）当唯一判据——**还原得越忠实越容易被判脏**；误报还会诱导执行者手写 `Calculation = -4105` 消警，那才是真改用户设置 | 收尾一律还原「WPS 默认状态」：`-4105 / True / True / 0`，`DisplayAlerts` 按组件取 `True / -2 / 2`。`bak` 只留着判断要不要告警 |
+
+受影响的不止 `Calculation`：开工时正复制着一块（`CutCopyMode=1`）、自己关过警告、关过刷新，都会命中同一类误报。开工确实不是默认值的，收尾会打印一行 `开工时这些开关不是 WPS 默认值，收尾已按默认恢复：…`，写进汇报即可。
+
+代价要认：开工本是手动计算的大簿子，收尾切回自动会触发一次全量重算，会顿一下——所以 `Save()` 和 `CalculateFull()` 都在切回之前做完，别指望收尾替你算。
+
+一句话：**"干净"指"跟开工时一样"还是"回到默认"，只能选一个当判据；选了默认，就别再按原值还原。**
+
+## 源值格式零干预：v25 立的一条原则
+
+2026-12-02 一句话定下来的：**源文件里带 `'` 的值是上游的设计，不是缺陷；下游只搬运，不「修」。**
+
+| 坑 | 真相 | 处理 |
+|---|---|---|
+| 84 源值格式零干预 | 回读看到 `3.02E+17`、长度不对，就设 `NumberFormat='@'` 重写一遍让它「显示正常」——源值本来是对的，一改就是引入新错误。一次换期里「先设 `@` 分 10 批写 → 又改回 General」，45897 行当场全变 `3.02e+17`，只能从源文件整列读回重写才恢复 | 源值已有正确值时只做整块搬运 `copy_paste_values`：不判断是不是数字、不设 `NumberFormat`、不转文本、不重写。判断有没有真丢精度只看 `.Value` 回读的 `len(str(v))`，不看 `.Text`、不看屏幕（列宽不足同样显示 `e+17`，坑 79）。`write_text` 收窄成「无法整块搬运、必须逐值写入」时才用 |
+
+`scripts/lint_com.py` 顺带加了一条**提示级 W2**（不影响退出码）：脚本里 `NumberFormat` 与 `write` / `write_text`（或逐值 `Value =`）同现就提醒——不是禁你设格式，是提醒先确认「真的必须逐值写吗」。
+
+一句话：**「源值看着不对」不是改它的理由；能整块搬的，永远整块搬。**
+
 ## 使用案例
 
 **例 1 · 显性模式（我看着你改）**
 
-> 帮我把新数据贴到通报模板里，新数据我已经下载好并打开了。使用 wps-live-edit 技能，**显性模式**，我看着你操作；操作完先别保存，等我自己确认后再保存。
+> 帮我把新数据贴到模板里，新数据我已经下载好并打开了。使用 wps-live-edit 技能，**显性模式**，我看着你操作；操作完先别保存，等我自己确认后再保存。
 
 AI 会像人一样依次把目标工作簿顶到前台、激活对应 sheet、选中将改的区域再写入，每一步你都看得见；最后停在"未保存"状态等你确认。
 
@@ -98,7 +184,7 @@ AI 在后台直写目标区域，不 `Activate`、不碰你的选区；前后各
 
 ## 踩坑库（这个 skill 的核心价值）
 
-67 条全部来自真实使用中稳定复现的坑，其中不少是 WPS 特有行为，在 MS Office 的文档里根本查不到。随便举几个：
+84 条全部来自真实使用中稳定复现的坑，其中不少是 WPS 特有行为，在 MS Office 的文档里根本查不到。随便举几个：
 
 - **WPS 的 `Find.Execute(Replace=2)` 会假成功**：返回 `True`，但文档一个字都没改，且零报错（坑 1）；
 - **PPT 里碰 `TextRange.ParagraphFormat` 会摧毁整页文本渲染**：文字不再换行、横向冲出页面，全程零报错、照样保存成功（坑 45，全局最高危红线）；
@@ -106,14 +192,15 @@ AI 在后台直写目标区域，不 `Activate`、不碰你的选区；前后各
 - **筛选后 `Selection.Delete` 删的是「可见行」**：筛「要留的」再删 = 把要留的删光，4 万多行删完撤不回来（坑 51，全局最高危）；
 - **跨脚本粘贴静默贴空**：界面上虚线框还在，其实剪贴板早失效了（坑 40）；
 - **数据条「实心」在 WPS 里是 0、不是 1**：按 Excel 文档设 1，界面反而变渐变（坑 64）；
-- **选中隐藏列给用户看，等于什么都没做**：数据读对了、也 `Select` 了，用户屏幕上就是没有（坑 67）。
+- **选中隐藏列给用户看，等于什么都没做**：数据读对了、也 `Select` 了，用户屏幕上就是没有（坑 67）；
+- **`with State(app)` 会悄悄把计算模式拨回自动**：写几万格反而更慢，要 `manual_calc=True` 且保存前 `CalculateFull()`（坑 68）。
 
 坑按组件分册，按需加载：
 
 | 分册 | 覆盖 | 代表内容 |
 |---|---|---|
-| [references/pits-word.md](references/pits-word.md) | 坑 1~4 | Find 假成功、整段赋值污染格式 |
-| [references/pits-sheet.md](references/pits-sheet.md) | 坑 5~67 | 批量读写、筛选搬运四硬限制、删可见行、RPC 重试、错误值扫描 |
+| [references/pits-word.md](references/pits-word.md) | 坑 1~4、69~72 | Find 假成功、整段赋值污染格式、整篇重写覆盖手改、DisplayAlerts 分组件、表格排版三件套、导 PDF 自检 |
+| [references/pits-sheet.md](references/pits-sheet.md) | 坑 5~68、73~84 | 批量读写、筛选搬运四硬限制、删可见行、RPC 重试、错误值扫描、手动计算开关、读选区、整块粘贴、多实例挂载 |
 | [references/pits-ppt.md](references/pits-ppt.md) | 坑 45~50 | ParagraphFormat 红线、纯净重建法、导 PNG 核验 |
 | [references/api-matrix.md](references/api-matrix.md) | 速查 | ProgID 对照、三组件 API 对照、差异速查表 |
 | [references/ops-workflow.md](references/ops-workflow.md) | 工程实践 | PowerShell 写脚本、体检/执行/校验三段分离、收尾切表展示、wps_bulk 函数表 |
@@ -123,8 +210,10 @@ AI 在后台直写目标区域，不 `Activate`、不碰你的选区；前后各
 1. 环境要求：Windows + 已安装 WPS Office（装了 MS Office 也能用，ProgID 会自动降级），Python 3 且已装 `pywin32`：
 
    ```
-   pip install pywin32
+   pip install -r requirements.txt
    ```
+
+   或只装必需的：`pip install "pywin32>=306,<312"`。可选依赖 `pymupdf`（仅排版自检导 PNG 用，**AGPL-3.0**，见下方「依赖与许可」）。
 
 2. 把 `wps-live-edit/` 整个目录放进你的 agent 技能目录，例如 Claude Code（Windows）：
 
@@ -142,8 +231,8 @@ AI 在后台直写目标区域，不 `Activate`、不碰你的选区；前后各
 wps-live-edit/
 ├── SKILL.md                # 主技能文件：顶部红线 / 何时用 / 双模式 / 六条铁律 / 强制规则 / 标准流程
 ├── references/             # 坑库与速查（按需加载）
-│   ├── pits-word.md        # 坑 1~4（文字）
-│   ├── pits-sheet.md       # 坑 5~67（表格）+ 建表经验
+│   ├── pits-word.md        # 坑 1~4、69~72（文字）
+│   ├── pits-sheet.md       # 坑 5~68、73~84（表格）+ 建表经验
 │   ├── pits-ppt.md         # 坑 45~50（演示）+ 纯净重建法
 │   ├── api-matrix.md       # ProgID / API / 差异速查
 │   └── ops-workflow.md     # 写脚本 / 三段分离 / 收尾展示
@@ -152,9 +241,19 @@ wps-live-edit/
 │   ├── lint_com.py         # 逐格读写静态检查器（AST，运行前必跑）
 │   ├── wps_live.py         # 文字组件命令行封装（list / info / dump / find / replace）
 │   └── wps_com_utils.py    # 表格公共函数库（重试、找簿、错误扫描、状态还原、筛选搬运）
+├── requirements.txt        # 依赖清单（pywin32 必需 / pymupdf 可选·AGPL）
 ├── icon.png
-└── VERSION.txt
+└── VERSION.txt            # 变更记录，仅维护用；送检/上传包可不含（版本号以 SKILL.md 为准）
 ```
+
+## 依赖与许可
+
+| 依赖 | 用途 | 必需 | 许可证 |
+|---|---|---|---|
+| pywin32 | COM 挂载 WPS | **是** | PSF-2.0（宽松） |
+| PyMuPDF | 仅 `export_pdf_png` 把 PDF 渲染成 PNG 做排版自检 | 否 | **AGPL-3.0** |
+
+本技能**不打包、不内嵌、不分发**上述任何第三方库，只在你的机器上 pip 安装；不用排版自检就完全不需要 PyMuPDF。AGPL 的传染性针对「把该能力作为网络服务对外提供」，本地跑脚本、内部自用不受影响。
 
 ## 不适合的场景
 

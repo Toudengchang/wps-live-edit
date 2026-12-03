@@ -1,0 +1,8 @@
+# wps-live-edit 依赖清单
+# 装法：pip install -r requirements.txt
+
+# 必需：WPS COM 挂载（win32com / pythoncom）
+pywin32>=306,<312
+
+# 可选：排版自检导 PNG（只有 export_pdf_png 用到；AGPL-3.0，见 SKILL.md「依赖与许可」）
+pymupdf>=1.23,<2
